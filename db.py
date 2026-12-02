@@ -8,6 +8,7 @@
 3. 开启 WAL + busy_timeout，读写并发更稳。
 """
 import hashlib
+import json
 import os
 import secrets
 import sqlite3
@@ -70,6 +71,26 @@ def _connect():
             updated_at TEXT NOT NULL,
             UNIQUE(user_id, key)
         );
+        CREATE TABLE IF NOT EXISTS trips (
+            id           INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id      INTEGER NOT NULL,
+            session_id   INTEGER,
+            title        TEXT NOT NULL,
+            destination  TEXT NOT NULL,
+            days_count   INTEGER NOT NULL DEFAULT 1,
+            start_date   TEXT,
+            plan_json    TEXT NOT NULL,
+            created_at   TEXT NOT NULL,
+            updated_at   TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_trips_user ON trips(user_id, id);
+        CREATE TABLE IF NOT EXISTS shares (
+            token      TEXT PRIMARY KEY,
+            trip_id    INTEGER NOT NULL,
+            user_id    INTEGER NOT NULL,
+            created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_shares_trip ON shares(trip_id);
         """
     )
     conn.commit()
@@ -218,7 +239,8 @@ def stats():
         u = conn.execute("SELECT COUNT(*) c FROM users").fetchone()["c"]
         s = conn.execute("SELECT COUNT(*) c FROM sessions").fetchone()["c"]
         m = conn.execute("SELECT COUNT(*) c FROM messages").fetchone()["c"]
-    return {"users": u, "sessions": s, "messages": m}
+        t = conn.execute("SELECT COUNT(*) c FROM trips").fetchone()["c"]
+    return {"users": u, "sessions": s, "messages": m, "trips": t}
 
 
 # ---------------- 长期记忆 ----------------
@@ -259,3 +281,126 @@ def memories_clear(user_id):
         cur = conn.execute("DELETE FROM memories WHERE user_id=?", (user_id,))
         conn.commit()
         return cur.rowcount
+
+
+# ---------------- 行程 ----------------
+
+def _plan_loads(raw):
+    """脏数据不能打挂列表接口：解析失败就当空行程，并留一行日志。"""
+    try:
+        val = json.loads(raw or "{}")
+        return val if isinstance(val, dict) else {}
+    except (ValueError, TypeError):
+        print("[warn] trips.plan_json 解析失败，按空行程处理")
+        return {}
+
+
+def _plan_meta(plan):
+    plan = plan or {}
+    days = plan.get("days") or []
+    return (
+        plan.get("destination") or "未命名行程",
+        int(plan.get("days_count") or len(days) or 1),
+        plan.get("start_date"),
+    )
+
+
+def create_trip(user_id, title, plan, session_id=None):
+    plan = plan or {}
+    dest, days_count, start_date = _plan_meta(plan)
+    title = (title or "").strip() or "%s %d 天行程" % (dest, days_count)
+    ts = now()
+    with _LOCK:
+        conn = _connect()
+        cur = conn.execute(
+            "INSERT INTO trips(user_id, session_id, title, destination, days_count, "
+            "start_date, plan_json, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?)",
+            (user_id, session_id, title[:60], dest, days_count, start_date,
+             json.dumps(plan, ensure_ascii=False), ts, ts),
+        )
+        conn.commit()
+    return cur.lastrowid
+
+
+def list_trips(user_id, limit=50):
+    with _LOCK:
+        conn = _connect()
+        rows = conn.execute(
+            "SELECT id, title, destination, days_count, start_date, updated_at "
+            "FROM trips WHERE user_id = ? ORDER BY id DESC LIMIT ?", (user_id, limit)
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def get_trip(trip_id, user_id):
+    with _LOCK:
+        conn = _connect()
+        row = conn.execute(
+            "SELECT * FROM trips WHERE id = ? AND user_id = ?", (trip_id, user_id)
+        ).fetchone()
+    if not row:
+        return None
+    return {
+        "id": row["id"], "title": row["title"], "destination": row["destination"],
+        "days_count": row["days_count"], "start_date": row["start_date"],
+        "session_id": row["session_id"], "created_at": row["created_at"],
+        "updated_at": row["updated_at"], "plan": _plan_loads(row["plan_json"]),
+    }
+
+
+def update_trip_plan(trip_id, user_id, plan):
+    dest, days_count, start_date = _plan_meta(plan)
+    with _LOCK:
+        conn = _connect()
+        cur = conn.execute(
+            "UPDATE trips SET plan_json = ?, destination = ?, days_count = ?, "
+            "start_date = ?, updated_at = ? WHERE id = ? AND user_id = ?",
+            (json.dumps(plan or {}, ensure_ascii=False), dest, days_count,
+             start_date, now(), trip_id, user_id),
+        )
+        conn.commit()
+        return cur.rowcount > 0
+
+
+def delete_trip(trip_id, user_id):
+    with _LOCK:
+        conn = _connect()
+        conn.execute("DELETE FROM shares WHERE trip_id = ?", (trip_id,))
+        cur = conn.execute("DELETE FROM trips WHERE id = ? AND user_id = ?", (trip_id, user_id))
+        conn.commit()
+        return cur.rowcount > 0
+
+
+def trip_owner(trip_id):
+    with _LOCK:
+        conn = _connect()
+        row = conn.execute("SELECT user_id FROM trips WHERE id = ?", (trip_id,)).fetchone()
+    return row["user_id"] if row else None
+
+
+# ---------------- 只读分享 ----------------
+
+def create_share(trip_id, user_id):
+    """一程一链：重新分享时把旧链作废，避免同一份行程散出多个地址。"""
+    token = secrets.token_urlsafe(9)
+    with _LOCK:
+        conn = _connect()
+        conn.execute("DELETE FROM shares WHERE trip_id = ?", (trip_id,))
+        conn.execute("INSERT INTO shares(token, trip_id, user_id, created_at) VALUES (?,?,?,?)",
+                     (token, trip_id, user_id, now()))
+        conn.commit()
+    return token
+
+
+def get_share(token):
+    with _LOCK:
+        conn = _connect()
+        row = conn.execute(
+            "SELECT s.trip_id, s.user_id, t.title, t.plan_json, u.username "
+            "FROM shares s JOIN trips t ON t.id = s.trip_id "
+            "JOIN users u ON u.id = s.user_id WHERE s.token = ?", (token,)
+        ).fetchone()
+    if not row:
+        return None
+    return {"trip_id": row["trip_id"], "user_id": row["user_id"], "title": row["title"],
+            "username": row["username"], "plan": _plan_loads(row["plan_json"])}

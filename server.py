@@ -28,15 +28,17 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import config  # noqa: E402
 import db  # noqa: E402
 from agent import Agent  # noqa: E402
-from agent import attachments, guide, pi_bridge, titler  # noqa: E402
+from agent import attachments, guide, health, ics, pi_bridge, titler  # noqa: E402
 from mcp import protocol  # noqa: E402
 from mcp import registry  # noqa: E402
+from mcp.tools import recalc  # noqa: E402
 from mcp.tools import register_all  # noqa: E402
+from mcp.tools import itinerary as itinerary_tool  # noqa: E402
 
 AGENT = Agent()
 register_all()
 
-DEMO_USER = ("demo", "demo1234")
+DEMO_USER = ("demo", config.DEMO_PASSWORD)
 
 
 def _mask(secret):
@@ -130,6 +132,13 @@ class Handler(BaseHTTPRequestHandler):
             traceback.print_exc()
             self._error(500, "服务端异常")
 
+    def do_PATCH(self):
+        try:
+            self._route("PATCH")
+        except Exception:  # noqa: BLE001
+            traceback.print_exc()
+            self._error(500, "服务端异常")
+
     def do_HEAD(self):
         self.do_GET()
 
@@ -143,6 +152,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._static(path[len("/static/"):])
         if method == "GET" and path == "/favicon.ico":
             return self._send(204, b"", "image/x-icon")
+        if method == "GET" and path.startswith("/share/"):
+            return self._shared(path[len("/share/"):])
         if not path.startswith("/api/"):
             return self._error(404, "页面不存在")
 
@@ -170,6 +181,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._mcp()
 
         if method == "POST" and path == "/api/register":
+            if config.DISABLE_SIGNUP:
+                return self._error(403, "本站已关闭注册，请使用体验账号登录")
             body = self._body()
             if body is None:
                 return self._error(400, "请求体不是合法 JSON")
@@ -255,6 +268,26 @@ class Handler(BaseHTTPRequestHandler):
 
         if method == "POST" and path == "/api/memories/clear":
             return self._json({"ok": True, "removed": db.memories_clear(user["id"])})
+
+        # ---------------- 行程工作台（Alpha 冲刺 F1）----------------
+        if method == "POST" and path == "/api/trips":
+            body = self._body()
+            if body is None:
+                return self._error(400, "请求体不是合法 JSON")
+            plan = body.get("plan")
+            if not isinstance(plan, dict) or not plan.get("days"):
+                return self._error(400, "没有可保存的行程数据")
+            tid = db.create_trip(user["id"], body.get("title"), plan, body.get("session_id"))
+            return self._json({"ok": True, "id": tid})
+
+        if method == "GET" and path == "/api/trips":
+            return self._json({"ok": True, "trips": db.list_trips(user["id"])})
+
+        if method == "POST" and path == "/api/compare":
+            return self._compare()
+
+        if path.startswith("/api/trips/"):
+            return self._trip_route(method, path, user)
 
         # ---------------- 打断 ----------------
         if method == "POST" and path == "/api/chat/abort":
@@ -447,6 +480,118 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(result)
 
         return self._error(404, "接口不存在：%s" % path)
+
+    # ---------------- 行程 ----------------
+    def _trip_route(self, method, path, user):
+        """路由解析沿用 /api/sessions/{id} 的写法：前缀匹配 + 分割，不另造一套。"""
+        parts = path.strip("/").split("/")
+        try:
+            tid = int(parts[2])
+        except (IndexError, ValueError):
+            return self._error(400, "行程 id 不合法")
+
+        owner = db.trip_owner(tid)
+        if owner is None:
+            return self._error(404, "行程不存在")
+        if owner != user["id"]:
+            return self._error(403, "无权访问该行程")
+
+        tail = parts[3] if len(parts) > 3 else ""
+
+        if not tail and method == "GET":
+            trip = db.get_trip(tid, user["id"])
+            if not trip:
+                return self._error(404, "行程不存在")
+            return self._json({"ok": True, "id": trip["id"], "title": trip["title"],
+                               "plan": trip["plan"], "updated_at": trip["updated_at"],
+                               "session_id": trip["session_id"]})
+
+        if not tail and method == "DELETE":
+            return self._json({"ok": db.delete_trip(tid, user["id"])})
+
+        if not tail and method == "PATCH":
+            body = self._body()
+            if body is None:
+                return self._error(400, "请求体不是合法 JSON")
+            plan = body.get("plan")
+            if not isinstance(plan, dict) or not plan.get("days"):
+                return self._error(400, "没有可保存的行程数据")
+            try:
+                fresh = recalc.recompute(plan, transport=body.get("transport"))
+            except Exception as e:  # noqa: BLE001
+                # 重算失败就不写库：宁可这次保存不生效，也不能落一份时刻错乱的行程
+                return self._error(500, "重算失败：%s: %s" % (type(e).__name__, e))
+            # 差异要跟「库里的旧版」比，才是用户视角的「我改了什么」；
+            # 只跟请求里带来的 plan 比，删除点位这种前端先改完的操作就看不见了
+            old = db.get_trip(tid, user["id"])
+            skipped = (fresh.get("diff") or {}).get("skipped") or []
+            fresh["diff"] = recalc.diff_of((old or {}).get("plan") or {}, fresh, skipped)
+            if not db.update_trip_plan(tid, user["id"], fresh):
+                return self._error(404, "行程不存在")
+            return self._json({"ok": True, "plan": fresh, "diff": fresh.get("diff")})
+
+        if tail == "check" and method == "POST":
+            trip = db.get_trip(tid, user["id"])
+            if not trip:
+                return self._error(404, "行程不存在")
+            body = self._body() or {}
+            result = health.check(trip["plan"], body.get("user_text") or "")
+            result.update({"ok": True, "id": tid})
+            return self._json(result)
+
+        if tail == "ics" and method == "GET":
+            trip = db.get_trip(tid, user["id"])
+            if not trip:
+                return self._error(404, "行程不存在")
+            body = ics.build(trip["plan"], tid)
+            return self._send(200, body, "text/calendar; charset=utf-8",
+                              {"Content-Disposition": 'attachment; filename="trip-%d.ics"' % tid})
+
+        if tail == "share" and method == "POST":
+            token = db.create_share(tid, user["id"])
+            return self._json({"ok": True, "token": token, "url": "/share/" + token})
+
+        return self._error(404, "接口不存在：%s" % path)
+
+    def _compare(self):
+        """同一句需求排两遍：省钱 vs 省时。串行调用，每次 1-3 秒。"""
+        body = self._body() or {}
+        dest = (body.get("destination") or "").strip()
+        if not dest:
+            return self._error(400, "destination 不能为空")
+        try:
+            days = max(1, min(int(body.get("days") or 2), 15))
+        except (TypeError, ValueError):
+            days = 2
+        args = {"destination": dest, "days": days,
+                "start_date": body.get("start_date"),
+                "interests": body.get("interests") or [],
+                "budget": body.get("budget")}
+        try:
+            cheap = itinerary_tool.build_plan(hotel_level="经济", transport="公交", **args)
+            fast = itinerary_tool.build_plan(hotel_level="舒适", transport="自驾", **args)
+        except Exception as e:  # noqa: BLE001
+            return self._error(500, "对比生成失败：%s: %s" % (type(e).__name__, e))
+
+        def transit_of(plan):
+            return sum(int(a.get("transit_min") or 0)
+                       for d in plan.get("days") or [] for a in d.get("attractions") or [])
+
+        def total_of(plan):
+            return int((plan.get("summary") or {}).get("total_cost") or 0)
+
+        return self._json({"ok": True, "cheap": cheap, "fast": fast, "diff": {
+            "cost": total_of(fast) - total_of(cheap),
+            "transit_min": transit_of(fast) - transit_of(cheap),
+            "hotel": "经济 → 舒适",
+        }})
+
+    def _shared(self, token):
+        row = db.get_share((token or "").strip())
+        if not row:
+            return self._error(404, "分享链接已失效")
+        html = guide.render_html(row["plan"], readonly="只读分享 · 由 %s 分享" % row["username"])
+        return self._send(200, html, "text/html; charset=utf-8")
 
     # ---------------- MCP over HTTP ----------------
     def _mcp(self):

@@ -94,6 +94,12 @@ border-radius:0 8px 8px 0;font-size:14px;margin:12px 0}
 .meals b{color:var(--ink)}
 footer{margin-top:34px;padding-top:16px;border-top:1px solid var(--line);
 font-size:12px;color:var(--sub)}
+.srcs{margin:30px 0 0;padding-top:14px;border-top:1px dashed var(--line);
+font-size:12px;color:var(--sub);line-height:1.9}
+.srcs .fallback{color:var(--brick)}
+.srcs-note{display:block;opacity:.85}
+.share-note{margin:0 0 20px;padding:11px 15px;border-radius:10px;background:var(--soft);
+border:1px solid var(--line);font-size:13px;color:#7A5B45}
 @media(max-width:720px){.stats{grid-template-columns:repeat(2,1fr)}h1{font-size:26px}}
 
 /* ---------- 点位地图 ---------- */
@@ -245,7 +251,7 @@ var COLORS = %(colors)s;
 """
 
 
-def render_html(plan, title=None, highlight=None, extras=None):
+def render_html(plan, title=None, highlight=None, extras=None, readonly=None):
     """把行程渲染成一份能单独打开的攻略。
 
     extras 是同一轮里其它工具的结构化结果，用来把天气、酒店、交通一起编进文件：
@@ -401,37 +407,53 @@ def render_html(plan, title=None, highlight=None, extras=None):
         pts = [(a.get("lng"), a.get("lat")) for a in day_spots if a.get("lng") is not None]
         seg_km = sum(filter(None, (_dist_km(a, b) for a, b in zip(pts, pts[1:])))) if len(pts) > 1 else 0
         fee = sum(int(a.get("ticket_price") or 0) for a in day_spots)
+        transit_total = sum(a.get("transit_min") or 0 for a in day_spots)
         meta = "%d 个点位" % len(day_spots)
-        if seg_km:
+        if transit_total:
+            meta += " · 路上约 %d 分钟" % transit_total
+        elif seg_km:
             meta += " · 直线约 %.1f 公里" % seg_km
         meta += " · 门票 ¥%s" % _money(fee)
 
         rows = []
-        prev = None
         for a in day_spots:
-            cur = (a.get("lng"), a.get("lat"))
-            gap = ""
-            if prev and cur[0] is not None and prev[0] is not None:
-                km = _dist_km(prev, cur)
-                gap = ("%.1f km" % km) if km is not None else ""
-            prev = cur
+            # 时间轴：到达–离开。老数据没有 departure 时退回单个 time
+            span = ("%s–%s" % (a.get("arrival"), a.get("departure"))
+                    if a.get("arrival") and a.get("departure") else a.get("time"))
+            tm, km = a.get("transit_min"), a.get("transit_km")
+            if tm is None:
+                gap = "—"
+            elif not km:
+                gap = "步行 %d 分" % tm
+            else:
+                gap = ("%d 分<br><span style='color:#6E635A;font-size:12px'>%.1f km</span>"
+                       % (tm, km))
             cat = _cat_label(a.get("category"))
             tags = ''.join('<span class="tag">%s</span>' % _e(t) for t in (
                 "室内" if a.get("indoor") else "户外",
                 cat or "点位",
                 ("★" + str(a["rating"])) if a.get("rating") else ""))
+            sub = []
+            if a.get("address"):
+                sub.append(_e(a["address"]))
+            if a.get("open_time"):
+                sub.append("营业 %s" % _e(a["open_time"]))
+            elif a.get("open_known") is False:
+                sub.append("营业时间未取到")
+            if a.get("wait_min"):
+                sub.append("需等 %d 分钟开门" % a["wait_min"])
             rows.append(
                 "<tr><td class='time'>%s</td>"
                 "<td><b>%s</b><br>%s%s</td>"
                 "<td>%s</td><td>%s</td><td>%s</td></tr>" % (
-                    _e(a.get("time")), _e(a.get("name")), tags,
+                    _e(span or ""), _e(a.get("name")), tags,
                     ("<div style='color:#6E635A;font-size:12.5px;margin-top:3px'>%s</div>"
-                     % _e(a["address"])) if a.get("address") else "",
+                     % "　·　".join(sub)) if sub else "",
                     ("¥%s" % _money(a.get("ticket_price"))) if a.get("ticket_price") else "免费",
-                    _e("约 %s 小时" % (round((a.get("visit_duration") or 120) / 60, 1))),
-                    _e(gap) or "—"))
+                    _e("约 %s 小时" % (round((a.get("visit_duration") or 120) / 60.0, 1))),
+                    gap))
         table = ('<div class="tbl"><table><thead><tr>'
-                 '<th>时间</th><th>点位 / 看点</th><th>门票</th><th>建议停留</th><th>距上一站</th>'
+                 '<th>时间</th><th>点位 / 看点</th><th>门票</th><th>建议停留</th><th>上一站过来</th>'
                  '</tr></thead><tbody>%s</tbody></table></div>') % "".join(rows) if rows else ""
 
         # 当天路线一行：A → B → C，让人不用看地图也知道顺序
@@ -572,13 +594,26 @@ def render_html(plan, title=None, highlight=None, extras=None):
     src = {"amap": "高德地图实时检索", "local": "本地示例数据", "template": "通用框架",
            "empty": "未检索到点位"}.get(d.get("poi_source"), d.get("poi_source") or "")
 
+    # 取数来源与时刻：和行程卡共用 build_plan 产出的同一份 sources，不另算
+    _lbl = {"poi": "景点", "weather": "天气", "hotel": "酒店"}
+    _bits = []
+    for s in d.get("sources") or []:
+        cls = "fallback" if s.get("fallback") else ""
+        _bits.append('<span class="%s">%s %s · 取于 %s</span>' % (
+            cls, _e(_lbl.get(s.get("key"), s.get("key"))), _e(s.get("name")), _e(s.get("at"))))
+    sources_html = ""
+    if _bits:
+        sources_html = '<div class="srcs">%s<span class="srcs-note">%s</span></div>' % (
+            "　".join(_bits), _e(d.get("transit_note") or ""))
+    readonly_html = ('<div class="share-note">%s</div>' % _e(readonly)) if readonly else ""
+
     html = """<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>%(title)s</title><style>%(css)s</style></head><body>
 <header><div class="wrap"><p class="eyebrow">智行 · 出行攻略</p>
 <h1>%(title)s</h1><p class="lede">%(lede)s</p>
 <div class="badges">%(badges)s</div></div></header>
-<div class="wrap">%(stats)s
+<div class="wrap">%(readonly)s%(stats)s
 %(prep)s
 %(map)s
 %(days)s
@@ -587,14 +622,15 @@ def render_html(plan, title=None, highlight=None, extras=None):
 %(budget)s
 %(transit)s
 %(tips)s
+%(sources)s
 <footer>点位来源：%(src)s　｜　天气：%(weather_src)s　｜　生成时间：%(ts)s<br>
 门票与房价为估算口径，出行前请以景区/酒店公示为准；点位间距离为直线距离，非实际路程。</footer>
 </div></body></html>""" % {
         "title": _e(head_title), "css": _CSS, "lede": _e(lede),
-        "badges": "".join(badges), "stats": stats,
+        "badges": "".join(badges), "stats": stats, "readonly": readonly_html,
         "prep": prep_html, "map": map_block, "days": days_block,
         "weather": wx_html, "hotel": hotel_html, "budget": budget,
-        "transit": transit_html, "tips": tips_html,
+        "transit": transit_html, "tips": tips_html, "sources": sources_html,
         "src": _e(src), "weather_src": _e(d.get("weather_source") or "未取到"),
         "ts": time.strftime("%Y-%m-%d %H:%M"),
     }
@@ -658,13 +694,17 @@ def render_docx(plan, title=None):
             head += "　%s %s~%s℃" % (day.get("weather"), day.get("tmin"), day.get("tmax"))
         parts.append(_p(head, bold=True, size=26, space=120))
 
-        rows = [["时间", "点位", "门票", "时长"]]
+        rows = [["时间", "点位", "门票", "时长", "路上"]]
         for a in day.get("attractions") or []:
-            rows.append([a.get("time") or "", a.get("name") or "",
+            span = ("%s-%s" % (a.get("arrival"), a.get("departure"))
+                    if a.get("arrival") and a.get("departure") else a.get("time"))
+            tm = a.get("transit_min")
+            rows.append([span or "", a.get("name") or "",
                          ("¥%s" % _money(a.get("ticket_price"))) if a.get("ticket_price") else "免费",
-                         "%s 小时" % round((a.get("visit_duration") or 120) / 60, 1)])
+                         "%s 小时" % round((a.get("visit_duration") or 120) / 60.0, 1),
+                         ("%d 分" % tm) if tm is not None else "—"])
         if len(rows) > 1:
-            parts.append(_table(rows, [1200, 3600, 1200, 1200]))
+            parts.append(_table(rows, [1500, 3300, 1000, 1000, 900]))
 
         if day.get("meals"):
             parts.append(_p("三餐：" + "　".join(

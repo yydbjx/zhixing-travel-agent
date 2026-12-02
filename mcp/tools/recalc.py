@@ -1,0 +1,247 @@
+# -*- coding: utf-8 -*-
+"""行程重算：用户改完顺序，只重推时刻、通勤与费用，不重新检索点位。
+
+为什么不复用 itinerary._schedule_days：那是「从候选池里挑点」的算法，
+输入是几十个候选和一张空时间轴；这里输入是用户排好的固定顺序，
+要做的是按顺序把时刻推一遍。两者共用 schedule.py 的距离与营业时间判断，
+但控制流不同，硬塞进同一个函数会让两边都难读。
+
+纯函数：不碰网络、不碰数据库，方便单独测。
+"""
+import copy
+
+from . import schedule
+from .itinerary import DAY_START, DINNER_FROM, LUNCH_FROM, MEAL_GAP, TRANSPORT_PER_DAY
+
+# 早到一会儿在门口等是正常的，等超过一小时就该换点——和排程时同一条线
+MAX_WAIT = 60
+LUNCH_CUTOFF = 13 * 60
+LATE_LINE = 22 * 60
+
+
+def _snapshot(plan):
+    spots = transit = 0
+    for day in plan.get("days") or []:
+        for a in day.get("attractions") or []:
+            if a.get("skipped"):
+                continue
+            spots += 1
+            transit += int(a.get("transit_min") or 0)
+    summary = plan.get("summary") or {}
+    return {
+        "spots": spots,
+        "transit_min": transit,
+        "total_cost": int(round(summary.get("total_cost") or 0)),
+    }
+
+
+def _skip_reason(windows, arrive):
+    """为什么这个点没排上：给用户看的，不是给日志看的。"""
+    if not windows:
+        return "营业时间未取到，无法判断"
+    if arrive >= max(end for _start, end in windows):
+        return "到那儿已关门"
+    later = [start for start, _end in windows if start > arrive]
+    if later:
+        return "要等 %d 分钟才开门" % (later[0] - arrive)
+    return "赶不上营业时段"
+
+
+def _slot_of(arrive):
+    if arrive < 12 * 60:
+        return "上午"
+    if arrive < 18 * 60:
+        return "下午"
+    return "晚上"
+
+
+def _items(day):
+    """渲染用的扁平列表。重算后必须重建，否则页面还显示旧时刻。"""
+    items = []
+    for m in day.get("meals") or []:
+        items.append({
+            "time": m.get("time") or "", "slot": m.get("slot") or "",
+            "name": m.get("name") or "", "cat": "美食",
+            "cost": int(m.get("cost") or 0), "hours": 1,
+            "tip": "避开景区门口，往居民区走 300 米",
+            "lng": m.get("lng"), "lat": m.get("lat"),
+        })
+    for a in day.get("attractions") or []:
+        if a.get("skipped"):
+            continue
+        items.append({
+            "time": a.get("arrival") or a.get("time") or "",
+            "slot": a.get("slot") or "",
+            "name": a.get("name") or "",
+            "cat": "景点" if a.get("category") else "点位",
+            "cost": int(a.get("ticket_price") or 0),
+            "hours": round(float(a.get("visit_duration") or 0) / 60.0, 1),
+            "tip": a.get("address") or "",
+            "lng": a.get("lng"), "lat": a.get("lat"),
+        })
+    items.sort(key=lambda x: schedule.parse_hm(x["time"], 0))
+    return items
+
+
+def _note(day, kept):
+    """每天一句结论。跨天挪点后这行必须跟着变，否则用户看不出改了什么。"""
+    if not kept:
+        return "这天没有点位，留作机动"
+
+    end = kept[-1]["departure"]
+    transit = sum(int(a.get("transit_min") or 0) for a in kept)
+    bits = ["%d 个点位，%s–%s，市内通勤 %d 分钟" % (
+        len(kept), kept[0]["arrival"], end, transit)]
+    if schedule.parse_hm(end, 0) > LATE_LINE:
+        bits.append("排到 %s，注意体力" % end)
+    rain = day.get("rain_prob") or 0
+    if rain >= 60 and any(not a.get("indoor") for a in kept):
+        bits.append("当天有雨，户外点位备好雨具")
+    return "；".join(bits)
+
+
+def _message(before_counts, after_counts, delta, skipped, after=None):
+    """一句人话，说清改了什么。只给数字等于没说。"""
+    parts = []
+    for idx in sorted(set(before_counts) | set(after_counts)):
+        diff = after_counts.get(idx, 0) - before_counts.get(idx, 0)
+        if diff:
+            parts.append("D%s %s %d 个点位" % (idx, "多" if diff > 0 else "少", abs(diff)))
+    if delta["transit_min"]:
+        parts.append("通勤%s %d 分钟" % ("多" if delta["transit_min"] > 0 else "少",
+                                       abs(delta["transit_min"])))
+    if delta["total_cost"]:
+        parts.append("总花费%s %d 元" % ("多" if delta["total_cost"] > 0 else "少",
+                                       abs(delta["total_cost"])))
+    if skipped and not any("点位" in p for p in parts):
+        parts.append("D%s 的「%s」%s" % (skipped[0]["day"], skipped[0]["name"], skipped[0]["reason"]))
+    if parts:
+        return "，".join(parts)
+    # 改了顺序但各项数字恰好没变时，也要把现状报出来，不能只回一句「已更新」
+    if after:
+        return "顺序已更新：%d 个点位、通勤 %d 分钟、合计 %d 元，数字没有变化" % (
+            after["spots"], after["transit_min"], after["total_cost"])
+    return "顺序已更新，时刻与费用没有变化"
+
+
+def _counts(plan):
+    return {d.get("index"): len([a for a in d.get("attractions") or [] if not a.get("skipped")])
+            for d in plan.get("days") or []}
+
+
+def diff_of(before_plan, after_plan, skipped=None):
+    """两份 plan 的差异。保存时拿「库里的旧版」和「重算后的新版」比，
+    这样用户看到的才是「我这次改了什么」，而不是「重算本身动了什么」。
+    """
+    before, after = _snapshot(before_plan), _snapshot(after_plan)
+    delta = {k: after[k] - before[k] for k in ("spots", "transit_min", "total_cost")}
+    skipped = skipped or []
+    return {
+        "before": before, "after": after, "delta": delta, "skipped": skipped,
+        "message": _message(_counts(before_plan), _counts(after_plan), delta, skipped, after),
+    }
+
+
+def recompute(plan, home=None, transport=None):
+    """返回重算后的新 plan（深拷贝），并附一份 diff。"""
+    new = copy.deepcopy(plan or {})
+    days = new.get("days") or []
+
+    hotel = new.get("hotel") or {}
+    if home is None and hotel.get("lng") is not None:
+        home = (hotel.get("lng"), hotel.get("lat"))
+
+    skipped = []
+
+    for day in days:
+        idx = day.get("index")
+        mode = transport or day.get("transportation") or "公交"
+        day["transportation"] = mode
+
+        attrs = [a for a in (day.get("attractions") or []) if not a.get("skipped")]
+
+        prev = day.get("hotel_coord") or home
+        if prev is None:
+            first = next((a for a in attrs if a.get("lng") is not None), None)
+            prev = (first["lng"], first["lat"]) if first else None
+
+        cursor = DAY_START
+        kept = []
+        for a in attrs:
+            pt = (a.get("lng"), a.get("lat"))
+            km = schedule.distance_km(prev, pt) if prev else None
+            if km is None:
+                km = 0
+            tmin, tmode = schedule.transit(mode, km)
+            arrive = cursor + tmin
+            stay = int(a.get("visit_duration") or schedule.stay_minutes(a))
+            windows = schedule.parse_open(a.get("open_time"))
+            ok, wait = schedule.fits(windows, arrive, stay, max_wait=MAX_WAIT)
+
+            if not ok:
+                a["skipped"] = True
+                a["skip_reason"] = _skip_reason(windows, arrive)
+                skipped.append({"day": idx, "name": a.get("name"), "reason": a["skip_reason"]})
+                continue
+
+            a.pop("skipped", None)
+            a.pop("skip_reason", None)
+            a["arrival"] = schedule.hm(arrive)
+            a["departure"] = schedule.hm(arrive + wait + stay)
+            a["time"] = a["arrival"]
+            a["slot"] = _slot_of(arrive)
+            a["transit_km"] = km
+            a["transit_min"] = tmin
+            a["transit_mode"] = tmode
+            a["wait_min"] = wait
+            a["visit_duration"] = stay
+            if not a.get("open_time"):
+                a["open_known"] = False
+
+            cursor = arrive + wait + stay
+            prev = pt
+            kept.append(a)
+
+        day["attractions"] = kept
+
+        # 三餐只挪时刻，不重新选餐厅——用户没让系统换馆子
+        lunch_cursor = DAY_START
+        for a in kept:
+            if schedule.parse_hm(a["departure"], 0) <= LUNCH_CUTOFF:
+                lunch_cursor = schedule.parse_hm(a["departure"], 0)
+        lunch_at = max(lunch_cursor + MEAL_GAP, LUNCH_FROM)
+        last_dep = schedule.parse_hm(kept[-1]["departure"], 0) if kept else DAY_START
+        dinner_at = max(last_dep + MEAL_GAP, DINNER_FROM)
+        for m in day.get("meals") or []:
+            if m.get("type") == "lunch":
+                m["time"] = schedule.hm(lunch_at)
+            elif m.get("type") == "dinner":
+                m["time"] = schedule.hm(dinner_at)
+
+        day["items"] = _items(day)
+        day["note"] = _note(day, kept)
+        day["transport_cost"] = TRANSPORT_PER_DAY.get(mode, 20)
+        day["description"] = "、".join(a.get("name") or "" for a in kept) or "自由活动"
+
+    # ---- 预算：门票/餐饮/交通从明细累加，住宿沿用原值（改顺序不该改房价）----
+    summary = new.setdefault("summary", {})
+    ticket = sum(int(a.get("ticket_price") or 0) for d in days for a in d.get("attractions") or [])
+    food = sum(int(m.get("cost") or 0) for d in days for m in d.get("meals") or [])
+    transport_cost = sum(int(d.get("transport_cost") or 0) for d in days)
+    hotel_cost = int(summary.get("hotel_cost") or 0)
+    total = ticket + food + hotel_cost + transport_cost
+    days_count = int(new.get("days_count") or len(days) or 1)
+
+    summary.update({
+        "ticket_cost": ticket, "food_cost": food, "hotel_cost": hotel_cost,
+        "transport_cost": transport_cost, "total_cost": total,
+        "per_day": int(round(total / float(days_count))),
+    })
+    if summary.get("budget") is not None:
+        try:
+            summary["budget_ok"] = total <= float(summary["budget"])
+        except (TypeError, ValueError):
+            pass
+
+    new["diff"] = diff_of(plan, new, skipped)
+    return new

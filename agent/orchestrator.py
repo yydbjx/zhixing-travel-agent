@@ -69,7 +69,7 @@ class Agent(object):
                              "detail": "Pi 未就绪（%s），改用本地规则编排；工具与数据仍然真实" % reason})
             bundle = self._deliver(cards)
             if bundle:
-                cards = [bundle]
+                cards = self._keep_with_bundle(cards, bundle)
             return self._pack(reply + _NOTE, steps, cards, "fallback", {}, started)
 
         if _model_down():
@@ -78,7 +78,7 @@ class Agent(object):
                              "detail": "模型最近调用失败，冷却期内直接走本地规则编排"})
             bundle = self._deliver(cards)
             if bundle:
-                cards = [bundle]
+                cards = self._keep_with_bundle(cards, bundle)
             return self._pack(reply + _NOTE, steps, cards, "fallback", {}, started)
 
         steps, cards, chunks = [], [], []
@@ -140,6 +140,13 @@ class Agent(object):
                     ctype = pi_bridge.card_type(rec.get("toolName"))
                     if ctype == "poi":
                         add_poi(data)
+                    elif ctype == "experts":
+                        # 正文仍由主智能体合并取舍；卡片只是把专家原文留个证据
+                        cards.append({"type": "experts", "data": {
+                            "destination": data.get("city") or data.get("destination") or "",
+                            "experts": data.get("experts") or [],
+                            "note": "这些是素材，最终方案由主智能体合并取舍",
+                        }})
                     elif ctype:
                         cards.append({"type": ctype, "data": data})
                     step["summary"] = self._summarize(name, data)
@@ -200,7 +207,7 @@ class Agent(object):
                              "detail": state["msg"] or err or "Pi 没有返回内容"})
             bundle = self._deliver(fb_cards)
             if bundle:
-                fb_cards = [bundle]
+                fb_cards = self._keep_with_bundle(fb_cards, bundle)
             return self._pack(fb_reply + _NOTE, steps, fb_cards, "fallback", {}, started)
 
         steps.append({"title": "编排回复", "kind": "compose",
@@ -224,10 +231,16 @@ class Agent(object):
         if bundle:
             steps.append({"title": "生成攻略文件", "kind": "deliver",
                           "detail": "天气、酒店、行程、预算、地图都编进文件了，点卡片直接看"})
-            # 明细已经进了文件，会话里只留文件卡片，不重复刷屏
-            cards = [bundle]
+            # 明细已经进了文件，但行程卡要留着：编辑、体检、对比、导出都挂在它上面
+            cards = self._keep_with_bundle(cards, bundle)
 
         return self._pack(reply, steps, cards, "pi", {}, started)
+
+    @staticmethod
+    def _keep_with_bundle(cards, bundle):
+        """文件卡之外，只留行程卡与会诊卡——天气/酒店/路线卡的信息已经编进文件了。"""
+        keep = [c for c in cards if c.get("type") in ("itinerary", "experts")]
+        return keep + [bundle]
 
     @staticmethod
     def _deliver(cards):

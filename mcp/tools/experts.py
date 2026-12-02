@@ -197,14 +197,20 @@ def convene(city, days, interests=None, budget=None, origin=None):
     def one(item):
         role, system = item
         try:
-            return role, _ask(role, system, ctx)
+            text = _ask(role, system, ctx)
+            if not text:
+                # 推理型模型偶尔把 max_tokens 全花在思考上，content 是空的。
+                # 补一次「直接给要点」，比让一个专家在卡片里显示「没发言」好
+                text = _ask(role, system + "\n直接给要点，不要解释你的思路。", ctx)
+            return role, text
         except Exception as e:  # noqa: BLE001 单个专家挂掉不影响其他人
             return role, "（这位专家没发言成功：%s）" % type(e).__name__
 
     with ThreadPoolExecutor(max_workers=CONCURRENCY) as pool:
         results = list(pool.map(one, ROLES))
 
-    opinions = [{"role": r, "text": t} for r, t in results if t]
+    opinions = [{"role": r, "text": t or "（这位专家没发言）",
+                 "content": t or "（这位专家没发言）"} for r, t in results]
 
     return {
         "city": city, "days": days,

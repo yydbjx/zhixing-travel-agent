@@ -3,11 +3,15 @@
 
 数据来自 poi.search_places（高德实时，未配 Key 时自动降级本地示例），不再是写死的点位表。
 三条自有逻辑必须保留：雨天换室内、点位排完给自由活动、拿不到就不编。
+
+排程按时间轴推进，不是往三个固定格子里塞点：从一个点走到下一个点要时间，
+景点几点开门会决定这一段能不能排。距离、通勤、营业时间交给 schedule.py。
 """
 import datetime
 import time
 
 from ..registry import register
+from . import schedule
 from .hotel import search as hotel_search
 from .poi import match_city, search_places
 from .weather import get_forecast
@@ -70,6 +74,43 @@ MEAL_PRICE = {"breakfast": 25, "lunch": 45, "dinner": 60}
 TRANSPORT_PER_DAY = {"步行": 0, "公交": 20, "自驾": 80}
 MAX_DAYS = 30
 
+# 来源码 -> (显示名, 是否降级)。local 绝不能显示成「高德」：
+# 没配 Key 时用户要能一眼看出「本地示例数据」，而不是以为在看真实线路。
+SOURCE_NAMES = {
+    "amap": ("高德地图", False),
+    "local": ("本地示例数据", True),
+    "empty": ("未检索到", True),
+    "template": ("通用框架", True),
+    "open-meteo.com": ("open-meteo.com", False),
+    "未取到预报": ("未取到预报", True),
+}
+
+
+def _stamp():
+    """取数时刻，精确到分钟——再细也没人看。"""
+    return datetime.datetime.now().strftime("%H:%M")
+
+
+def _source_row(key, code, at):
+    name, fallback = SOURCE_NAMES.get(code, (code or "未知", True))
+    return {"key": key, "name": name, "at": at or _stamp(), "fallback": fallback}
+
+# 一天的节奏（分钟）。这些数字是「什么样的一天算正常」的产品判断，不是技术常量：
+# 9 点出门是多数人的默认；11:30 前吃午饭太早；17:30 后吃晚饭是旅行常态。
+DAY_START = 9 * 60
+LUNCH_FROM = 11 * 60 + 30
+DINNER_FROM = 17 * 60 + 30
+DAY_END = 21 * 60 + 30
+MEAL_MINUTES = 60        # 吃一顿留一小时，含找店和走路
+MEAL_GAP = 10            # 景点出来到坐下吃饭的余量
+MAX_SPOTS_PER_DAY = 3    # 上午 1 + 下午 1 + 晚上 1，再多就成赶场了
+
+# 一天之内优先在这个半径内找点。5 公里是「打车十分钟」的尺度，
+# 超出说明在跨区，宁可换一个近的。找不到才放宽到全城。
+DEFAULT_NEAR_KM = 5.0
+# 两个 POI 这么近还叫同一个名字，就是同一处景区的两个入口，只留一个
+SAME_PLACE_KM = 0.25
+
 _SCHEMA = {
     "type": "object",
     "properties": {
@@ -111,6 +152,45 @@ def _is_indoor(p):
     return any(h in text for h in INDOOR_HINT)
 
 
+def _is_food(p):
+    """这是吃饭的地方，不是逛的地方。
+
+    高德把夜市、美食城、小吃街归进「风景名胜/购物」，搜「景点」时还排在前面。
+    用户说「想美食」指的是吃得好，不是早上九点半去烧烤城——这类点位归到三餐去。
+    """
+    typ = p.get("type") or ""
+    name = p.get("name") or ""
+    return ("餐饮" in typ or "美食" in typ or "美食" in name
+            or any(h in name for h in MEAL_SPOT_HINTS))
+
+
+# 带分店后缀的基本是卖场或连锁店，不是景点
+SHOP_HINT = ("店)", "店）", "(旗舰", "专卖店", "体验店")
+
+
+def _is_shop(p):
+    """商业店铺，不该占景点名额。
+
+    搜「博物馆」会命中「XX 巧克力博物馆(坡子街店)」这种卖场——名字里有博物馆，
+    实际是商店。排进行程里，用户到了门口才发现被带去购物。
+    宁可漏掉个别特色店，也不要把一天排成一串卖场。
+
+    第二条判据很有用：名字叫「XX 博物馆」但高德类型里根本没「博物馆」三个字
+    （「辣条博物馆」的类型是「科教文化场所」），基本可以确定是主题卖场。
+    """
+    name = p.get("name") or ""
+    if any(h in name for h in SHOP_HINT):
+        return True
+    if "博物馆" in name and "博物馆" not in (p.get("type") or ""):
+        return True
+    return False
+
+
+# 早上八点不适合吃这些
+BREAKFAST_BAD = ("夜市", "烧烤", "大排档", "酒吧", "夜宵", "美食城", "美食街",
+                 "美食广场", "小吃街", "火锅")
+
+
 def _score(p, want_types):
     """多因子打分：类型命中 3 分，口碑 2/1 分，有图 1 分。
 
@@ -149,6 +229,112 @@ def _night_ok(p):
     return not any(h in text for h in NIGHT_CLOSED_HINTS)
 
 
+def _order(ranked, want_types, origin, rainy=False, max_km=None, nearest_first=False):
+    """候选排序：兴趣匹配 + 离上一站近 + 雨天室内优先。
+
+    只按静态分数排会出现「上午城东、下午城西、晚上又绕回城东」，
+    行程看着丰富，实际一天都在路上。max_km 给出硬上限，超了直接不参与。
+
+    nearest_first 用在附近搜不到、被迫放宽到全城的时候：这时先保「别跑太远」，
+    分数退到次要位置。否则会为了一个高分点横穿半个城市。
+    """
+    scored = []
+    for p in ranked:
+        s = _score(p, want_types)
+        km = None
+        if origin:
+            km = schedule.distance_km(origin, (p.get("lng"), p.get("lat")))
+            if km is not None:
+                if max_km is not None and km > max_km:
+                    continue
+                s -= min(km, 15) * 0.6
+        if rainy and _is_indoor(p):
+            s += 5
+        scored.append((s, km, p))
+    if nearest_first and origin:
+        scored.sort(key=lambda x: x[1] if x[1] is not None else 999)
+    else:
+        scored.sort(key=lambda x: -x[0])
+    return [p for _, _, p in scored]
+
+
+def _pick(ranked, want_types, used, origin, depart_at, transport, rainy, night,
+          weekday=None, near_km=DEFAULT_NEAR_KM):
+    """挑下一个能排进时间轴的点。
+
+    返回 (点位, 时间信息, 因闭馆/关门被跳过的个数)。挑不到返回 (None, None, n)。
+
+    「能排」有三个条件，缺一不可：
+    1. 当天不闭馆（open_time 里明写了「周一闭馆」才算数）；
+    2. 到那儿还开门（schedule.fits），关门了换下一个，不硬排；
+    3. 别跑太远——先在 near_km 半径内找，找不到才放宽到全城。
+       否则会出现上午在晋江、下午回鲤城的 99 分钟通勤。
+    """
+    skipped = 0
+    for limit, nearest in ((near_km, False), (None, True)):
+        for p in _order(ranked, want_types, origin, rainy, limit, nearest):
+            name = p.get("name")
+            if not name or name in used:
+                continue
+            if weekday is not None and weekday in schedule.closed_weekdays(p.get("open_time")):
+                skipped += 1
+                continue
+            km = schedule.distance_km(origin, (p.get("lng"), p.get("lat"))) if origin else None
+            tmin, tmode = schedule.transit(transport, km)
+            arrive = depart_at + tmin
+            stay = schedule.stay_minutes(p)
+            windows = schedule.parse_open(p.get("open_time"))
+            ok, wait = schedule.fits(windows, arrive, stay)
+            if not ok:
+                skipped += 1
+                continue
+            if night and not windows and not _night_ok(p):
+                # 没有营业时间数据时靠类型兜底：寺庙、博物馆晚上基本不开门
+                skipped += 1
+                continue
+            return p, {"km": km, "transit_min": tmin, "transit_mode": tmode,
+                       "arrive": arrive, "wait": wait, "stay": stay,
+                       "depart": arrive + wait + stay, "windows": windows}, skipped
+    return None, None, skipped
+
+
+def _attr(p, info, slot):
+    """把一个挑中的点位翻译成行程条目。时间字段是算出来的，不是写死的。"""
+    windows = info["windows"]
+    return {
+        "time": schedule.hm(info["arrive"]),          # 兼容旧字段：到达时间
+        "arrival": schedule.hm(info["arrive"]),
+        "departure": schedule.hm(info["depart"]),
+        "slot": slot,
+        "name": p["name"],
+        "category": p.get("type") or "",
+        "address": p.get("address") or "",
+        "lng": p.get("lng"), "lat": p.get("lat"), "coord": p.get("coord"),
+        "rating": p.get("rating"), "photos": p.get("photos") or [],
+        "open_time": p.get("open_time") or "",
+        "open_known": bool(windows),
+        "visit_duration": info["stay"],
+        "ticket_price": _ticket_price(p),
+        "indoor": _is_indoor(p),
+        "transit_km": info["km"],
+        "transit_min": info["transit_min"],
+        "transit_mode": info["transit_mode"],
+        "wait_min": info["wait"],
+    }
+
+
+def _meal_row(kind, clock, label, poi, fallback_name):
+    """一餐。有真实餐厅就用真实名称和坐标，没有就如实写「本地菜馆」这类通用名。"""
+    if poi:
+        return {"type": kind, "time": schedule.hm(clock), "slot": label,
+                "name": poi["name"], "cost": int(poi.get("cost") or MEAL_PRICE[kind]),
+                "address": poi.get("address") or "",
+                "lng": poi.get("lng"), "lat": poi.get("lat")}
+    return {"type": kind, "time": schedule.hm(clock), "slot": label, "name": fallback_name,
+            "cost": MEAL_PRICE[kind], "address": "", "lng": None, "lat": None}
+
+
+
 def _gather(city, keywords, need, drop_meal_spots=False):
     """按关键词搜真实点位并去重，返回 (候选列表, 数据来源)。
 
@@ -178,6 +364,43 @@ def _gather(city, keywords, need, drop_meal_spots=False):
     return pool, src
 
 
+def _shared_name(a, b, min_len=3):
+    """两个名字有没有足够长的公共片段。用来判断是不是同一处景区。
+
+    「泉州大开元寺」和「泉州开元寺-仁寿塔」公共片段是「开元寺」。高德对同一个
+    景区会返回多个 POI（正门、塔、纪念馆各一条），不去重的话一张行程表里
+    会连着出现两个开元寺，用户看着像排错了。
+    """
+    a, b = (a or ""), (b or "")
+    if not a or not b:
+        return False
+    shorter, longer = (a, b) if len(a) <= len(b) else (b, a)
+    for i in range(len(shorter) - min_len + 1):
+        if shorter[i:i + min_len] in longer:
+            return True
+    return False
+
+
+def _dedupe(pois):
+    """同一景区的多个 POI 只留第一个。坐标近 + 名字像，两条都满足才合并。
+
+    只按坐标去重会误伤步行街上两个不同的馆；只按名字又会被「XX 寺」这种
+    同名异地骗到。两个条件同时成立才合并，保守一点。
+    """
+    kept = []
+    for p in pois:
+        dup = False
+        for q in kept:
+            km = schedule.distance_km((p.get("lng"), p.get("lat")),
+                                      (q.get("lng"), q.get("lat")))
+            if km is not None and km <= SAME_PLACE_KM and _shared_name(p.get("name"), q.get("name")):
+                dup = True
+                break
+        if not dup:
+            kept.append(p)
+    return kept
+
+
 def _resolve_days(days, start, end_date):
     if end_date:
         try:
@@ -191,6 +414,187 @@ def _resolve_days(days, start, end_date):
     return max(1, min(days, MAX_DAYS))
 
 
+def _schedule_days(ranked, want_types, meal_pool, weather, start, days,
+                   hotel, transport, interests, home):
+    """排 days 天，返回逐日结构。
+
+    抽成函数是因为预算不够时要换一套候选池（只留免费的）重排一次，
+    排程逻辑只该有一份。
+    """
+    used, used_meal = set(), set()
+    plan_days = []
+
+    # ---- 排程：沿时间轴推进 ----
+    used, used_meal = set(), set()
+    plan_days = []
+
+    for d in range(days):
+        date = start + datetime.timedelta(days=d)
+        ds = date.isoformat()
+        w = weather.get(ds) or {}
+        rainy = bool(w.get("rainy"))
+        items, day_attr, day_meals = [], [], []
+        outdoor_fallback = False
+        closed_skipped = 0
+        waits = []
+
+        cursor = DAY_START
+        prev_pt = home
+        wd = date.weekday()
+
+        # ① 上午：从酒店出发，算上通勤再判断这地方开没开门
+        pick, info, sk = _pick(ranked, want_types, used, prev_pt, cursor, transport, rainy,
+                               False, weekday=wd)
+        closed_skipped += sk
+        if pick:
+            used.add(pick["name"])
+            if rainy and not _is_indoor(pick):
+                outdoor_fallback = True
+            attr = _attr(pick, info, "上午")
+            day_attr.append(attr)
+            if info["wait"] >= 15:
+                waits.append("%s %s 才开门" % (pick["name"], schedule.hm(info["arrive"] + info["wait"])))
+            cursor = info["depart"]
+            prev_pt = (pick.get("lng"), pick.get("lat"))
+
+        # ② 午餐：逛完再吃，但 11:30 前吃的算早午饭不是午饭
+        lunch_at = max(cursor + MEAL_GAP, LUNCH_FROM)
+        cursor = lunch_at + MEAL_MINUTES
+
+        # ③ 下午
+        pick, info, sk = _pick(ranked, want_types, used, prev_pt, cursor, transport, rainy,
+                               False, weekday=wd)
+        closed_skipped += sk
+        if pick:
+            used.add(pick["name"])
+            if rainy and not _is_indoor(pick):
+                outdoor_fallback = True
+            attr = _attr(pick, info, "下午")
+            day_attr.append(attr)
+            if info["wait"] >= 15:
+                waits.append("%s %s 才开门" % (pick["name"], schedule.hm(info["arrive"] + info["wait"])))
+            cursor = info["depart"]
+            prev_pt = (pick.get("lng"), pick.get("lat"))
+
+        # ④ 晚餐：17:30 前吃完算下午茶，往后顺延
+        dinner_at = max(cursor + MEAL_GAP, DINNER_FROM)
+
+        # ④.5 傍晚：下午收得早就再补一个，别让人在酒店干等两小时晚饭
+        if len(day_attr) < MAX_SPOTS_PER_DAY and dinner_at - cursor >= 150:
+            pick, info, sk = _pick(ranked, want_types, used, prev_pt, cursor, transport, rainy,
+                                   False, weekday=wd)
+            closed_skipped += sk
+            if pick and info["depart"] <= dinner_at - 30:
+                used.add(pick["name"])
+                if rainy and not _is_indoor(pick):
+                    outdoor_fallback = True
+                day_attr.append(_attr(pick, info, "傍晚"))
+                if info["wait"] >= 15:
+                    waits.append("%s %s 才开门" % (pick["name"], schedule.hm(info["arrive"] + info["wait"])))
+                cursor = info["depart"]
+                prev_pt = (pick.get("lng"), pick.get("lat"))
+                dinner_at = max(cursor + MEAL_GAP, DINNER_FROM)
+
+        cursor = dinner_at + MEAL_MINUTES
+
+        # ⑤ 晚上：饭后一段。收尾晚于 21:30 就不排了，留白比硬塞好
+        if len(day_attr) < MAX_SPOTS_PER_DAY:
+            pick, info, sk = _pick(ranked, want_types, used, prev_pt, cursor, transport, rainy,
+                                   True, weekday=wd)
+            closed_skipped += sk
+            if pick and info["depart"] > DAY_END:
+                pick = None
+            if pick:
+                used.add(pick["name"])
+                if rainy and not _is_indoor(pick):
+                    outdoor_fallback = True
+                day_attr.append(_attr(pick, info, "晚上"))
+
+        # 三餐：时间跟着景点走，不再写死 08:00 / 12:00 / 18:30
+        for kind, clock, label in (("breakfast", 8 * 60, "早餐"),
+                                   ("lunch", lunch_at, "午餐"),
+                                   ("dinner", dinner_at, "晚餐")):
+            rest = None
+            for p in meal_pool:
+                key = p.get("name")
+                if key in used_meal:
+                    continue
+                # 早上八点别给人安排夜市烧烤
+                if kind == "breakfast" and any(h in (key or "") for h in BREAKFAST_BAD):
+                    continue
+                used_meal.add(key)
+                rest = p
+                break
+            meal = _meal_row(kind, clock, label, rest,
+                             {"breakfast": "酒店/街边早餐",
+                              "lunch": "尝本地菜", "dinner": "本地菜馆"}[kind])
+            day_meals.append(meal)
+            items.append({"time": meal["time"], "slot": label, "name": meal["name"], "cat": "美食",
+                          "cost": meal["cost"], "hours": 1,
+                          "tip": "避开景区门口，往居民区走 300 米",
+                          "lng": meal.get("lng"), "lat": meal.get("lat")})
+
+        for a in day_attr:
+            items.append({
+                "time": a["arrival"], "slot": a["slot"], "name": a["name"],
+                "cat": "景点" if a["category"] else "点位",
+                "cost": a["ticket_price"], "hours": round(a["visit_duration"] / 60.0, 1),
+                "tip": a["address"],
+                "lng": a["lng"], "lat": a["lat"],
+            })
+
+        if not day_attr:
+            items.append({
+                "time": "09:00", "slot": "上午", "name": "自由活动 / 返程准备",
+                "cat": "机动", "cost": 0, "hours": 3,
+                "tip": "没有可排的点位，这段留给你临时发现的地方或休息",
+            })
+
+        items.sort(key=lambda x: x["time"])
+        theme = "雨天室内为主" if rainy else ("兴趣优先" if interests else "经典路线")
+
+        # 空档：最后一段结束到下一顿之间留太久，就明说，别让人以为还有安排
+        gap_hint = ""
+        if day_attr:
+            last_end = schedule.parse_hm(day_attr[-1]["departure"], 0)
+            later = [schedule.parse_hm(m["time"], 0) for m in day_meals
+                     if schedule.parse_hm(m["time"], 0) >= last_end]
+            if later and later[0] - last_end >= 120:
+                gap_hint = "%s 之后到下一顿有 %d 小时空档，可回酒店歇会儿或临时加个点" % (
+                    day_attr[-1]["departure"], (later[0] - last_end) // 60)
+
+        bits = []
+        if rainy:
+            bits.append("当天有雨，室内点位已排完，剩余请按天气临时取舍" if outdoor_fallback
+                        else "当天有雨，已把户外点位换成室内")
+        if closed_skipped:
+            bits.append("%d 个点位因营业时间对不上已跳过" % closed_skipped)
+        if waits:
+            bits.append("%s，到早了可在附近转转" % "、".join(waits[:2]))
+        if not day_attr:
+            bits.append("这天没排到合适点位，留作机动")
+        elif gap_hint:
+            bits.append(gap_hint)
+        elif not rainy and not closed_skipped and not waits:
+            bits.append("行程较松，可按体力加一两个点位")
+        note = "；".join(bits) or "按时间轴排好，点与点之间已留通勤时间"
+
+
+        plan_days.append({
+            "index": d + 1, "date": ds,
+            "weekday": w.get("weekday") or ["周一", "周二", "周三", "周四", "周五", "周六", "周日"][date.weekday()],
+            "weather": w.get("weather") or "（暂无预报）",
+            "tmax": w.get("tmax"), "tmin": w.get("tmin"), "rain_prob": w.get("rain_prob"),
+            "theme": theme, "note": note,
+            "attractions": day_attr, "meals": day_meals,
+            "transportation": transport,
+            "transport_cost": TRANSPORT_PER_DAY.get(transport, 20),
+            "items": items,
+        })
+
+    return plan_days
+
+
 @register("itinerary.build_plan",
           "根据目的地、天数、兴趣与预算生成逐日行程表（含天气提示、三餐、酒店、门票餐饮交通住宿四项预算），"
           "返回结构化行程卡片。", _SCHEMA)
@@ -198,6 +602,9 @@ def build_plan(destination, days=2, start_date=None, end_date=None, interests=No
                budget=None, hotel_level="舒适", transport="公交"):
     interests = [str(i) for i in (interests or [])]
     want_types = _types_for(interests)
+    # 只记第一次取数的时刻。后面的补搜（兴趣点不足时补景点、单独补餐厅）
+    # 不该覆盖它，否则时间会一直往后跳，用户以为整份行程刚刷新过。
+    stamps = {"poi": None, "weather": None, "hotel": None}
 
     try:
         start = datetime.date.fromisoformat((start_date or "").strip())
@@ -210,10 +617,30 @@ def build_plan(destination, days=2, start_date=None, end_date=None, interests=No
     # ---- 候选点位：先去搜真实地点。搜不到才退回通用框架 ----
     # 注意：不能因为「城市不在 cities.json 里」就直接给模板——配了高德 Key 之后，
     # 全国任意城市都应该能搜到真实 POI。收不收录只影响本地降级数据集。
-    need = min(days * 3 + 3, 25)
+    # 候选要多备一些：营业时间对不上的点会被跳过，只按「天数×3」取容易后几天没点可排
+    need = min(days * 4 + 6, 25)
     # 用户想逛吃购物时保留夜市小吃街；想看书古建时就别让它们占坑位
     want_eat = any(k in ("美食", "小吃", "夜游", "夜市", "购物") for k in (interests or []))
     pois, source = _gather(city, _keywords_for(interests), need, drop_meal_spots=not want_eat)
+    stamps["poi"] = stamps["poi"] or _stamp()
+
+    # 吃饭的地方归到三餐去，别占景点名额。用户说「想美食」是要吃得好，
+    # 不是上午九点半去烧烤城——那种点位一旦进了景点池，排出来就很怪。
+    food_pois = [p for p in pois if _is_food(p)]
+    spots = [p for p in pois if not _is_food(p) and not _is_shop(p)]
+    if pois and not spots:
+        # 兴趣全是吃的（比如只说「想美食」），景点就退回通用搜索
+        spots, src2 = _gather(city, ["景点"], need)
+        if spots:
+            source = src2
+    # 兴趣搜出来的点位往往偏少（「博物馆」一个词撑不起五天），后几天会用光，
+    # 补一轮通用景点把池子垫厚
+    if spots and len(spots) < max(6, need // 2):
+        extra, _ = _gather(city, ["景点", "公园"], need)
+        seen = {p.get("name") for p in spots}
+        spots += [p for p in extra
+                  if p.get("name") not in seen and not _is_food(p) and not _is_shop(p)]
+    pois = spots or pois
 
     if pois:
         tagline = "按兴趣与口碑排序"
@@ -232,12 +659,19 @@ def build_plan(destination, days=2, start_date=None, end_date=None, interests=No
         ]
         source, tagline, generic = "template", "通用行程框架", True
 
+    # 高德对同一个景区会返回多个 POI，先去重再排序，否则一张表里两个开元寺
+    pois = _dedupe(pois)
     ranked = sorted(pois, key=lambda p: -_score(p, want_types))
 
-    # ---- 餐饮：优先用真实餐厅；本地降级数据里没有餐厅，就用模板，别把景点当饭 ----
-    meal_pool = []
+    # ---- 餐饮：先用景点搜索里捡出来的餐厅，不够再单搜一遍 ----
+    meal_pool = list(food_pois)
     if not generic and source == "amap":
-        meal_pool, _ = _gather(city, ["美食", "小吃"], min(days * 2 + 2, 20))
+        more, _ = _gather(city, ["美食", "小吃"], min(days * 2 + 2, 20))
+        seen = {p.get("name") for p in meal_pool}
+        meal_pool += [p for p in more if p.get("name") not in seen]
+    # 具体馆子排在前、美食街和夜市排在后：三餐给一家店名比给一条街有用
+    meal_pool.sort(key=lambda p: 1 if any(
+        h in (p.get("name") or "") for h in ("街", "广场", "美食城", "夜市")) else 0)
 
     # ---- 天气（拿不到不影响排程）----
     weather = {}
@@ -248,127 +682,30 @@ def build_plan(destination, days=2, start_date=None, end_date=None, interests=No
                 weather[w["date"]] = w
         except Exception:  # noqa: BLE001
             weather = {}
+    stamps["weather"] = _stamp()
 
-    # ---- 排程 ----
-    used, used_meal = set(), set()
-    plan_days = []
-    slots = [("09:00", "上午"), ("14:30", "下午"), ("19:30", "晚上")]
+    # ---- 住宿先定：从哪儿出发决定第一天怎么走 ----
+    # 不带 near 搜一次拿坐标，当每天出门的起点；排完再按首站补距离。
+    # 只调一次 hotel.search，不因为排程反复请求外部接口。
+    hotel = None
+    hotel_source = None
+    if not generic:
+        try:
+            found = hotel_search(city=city, level=hotel_level, limit=3)
+            hotel_source = found.get("source")
+            if found.get("items"):
+                hotel = dict(found["items"][0])
+        except Exception:  # noqa: BLE001 酒店失败不影响行程主体
+            hotel = None
+    stamps["hotel"] = _stamp()
+    home = (hotel.get("lng"), hotel.get("lat")) if hotel and hotel.get("lng") is not None else None
 
-    for d in range(days):
-        date = start + datetime.timedelta(days=d)
-        ds = date.isoformat()
-        w = weather.get(ds) or {}
-        rainy = bool(w.get("rainy"))
-        items, day_attr, day_meals = [], [], []
-        outdoor_fallback = False
+    # ---- 排程：沿时间轴推进 ----
+    plan_days = _schedule_days(ranked, want_types, meal_pool, weather, start,
+                               days, hotel, transport, interests, home)
 
-        def take(only_indoor, night=False):
-            """挑一个没用过的点位。
-
-            night=True（19:30 槽）时优先跳过晚上关门的地方；
-            全是关门点就退回第一个可用的——排上但会在 note 里提醒。
-            """
-            standby = None
-            for p in ranked:
-                key = p.get("name")
-                if key in used:
-                    continue
-                if rainy and only_indoor and not _is_indoor(p):
-                    continue
-                if night and not _night_ok(p):
-                    if standby is None:
-                        standby = p
-                    continue
-                used.add(key)
-                return p
-            if night and standby is not None:
-                used.add(standby["name"])
-                return standby
-            return None
-
-        for clock, slot in slots:
-            night = clock == "19:30"
-            pick = take(True, night=night)
-            if pick is None and rainy:
-                pick = take(False, night=night)
-                if pick is not None:
-                    outdoor_fallback = True
-            if pick is None:
-                continue
-            day_attr.append({
-                "time": clock, "slot": slot, "name": pick["name"],
-                "category": pick.get("type") or "",
-                "address": pick.get("address") or "",
-                "lng": pick.get("lng"), "lat": pick.get("lat"), "coord": pick.get("coord"),
-                "rating": pick.get("rating"), "photos": pick.get("photos") or [],
-                "open_time": pick.get("open_time") or "",
-                "visit_duration": 120, "ticket_price": _ticket_price(pick),
-                "indoor": _is_indoor(pick),
-            })
-            items.append({
-                "time": clock, "slot": slot, "name": pick["name"],
-                "cat": "景点" if pick.get("type") else "点位",
-                "cost": pick.get("cost") or 0, "hours": 2,
-                "tip": pick.get("address") or "",
-                "lng": pick.get("lng"), "lat": pick.get("lat"),
-            })
-
-        if not day_attr:
-            items.append({
-                "time": "09:00", "slot": "上午", "name": "自由活动 / 返程准备",
-                "cat": "机动", "cost": 0, "hours": 3,
-                "tip": "没有可排的点位，这段留给你临时发现的地方或休息",
-            })
-
-        # 三餐
-        for kind, clock, label in (("breakfast", "08:00", "早餐"),
-                                   ("lunch", "12:00", "午餐"),
-                                   ("dinner", "18:30", "晚餐")):
-            rest = None
-            for p in meal_pool:
-                key = p.get("name")
-                if key in used_meal:
-                    continue
-                used_meal.add(key)
-                rest = p
-                break
-            if rest:
-                meal = {"type": kind, "time": clock, "slot": label, "name": rest["name"],
-                        "cost": int(rest.get("cost") or MEAL_PRICE[kind]),
-                        "address": rest.get("address") or "",
-                        "lng": rest.get("lng"), "lat": rest.get("lat")}
-            else:
-                meal = {"type": kind, "time": clock, "slot": label,
-                        "name": {"breakfast": "酒店/街边早餐",
-                                 "lunch": "尝本地菜", "dinner": "本地菜馆"}[kind],
-                        "cost": MEAL_PRICE[kind], "address": "", "lng": None, "lat": None}
-            day_meals.append(meal)
-            items.append({"time": clock, "slot": label, "name": meal["name"], "cat": "美食",
-                          "cost": meal["cost"], "hours": 1,
-                          "tip": "避开景区门口，往居民区走 300 米",
-                          "lng": meal.get("lng"), "lat": meal.get("lat")})
-
-        items.sort(key=lambda x: x["time"])
-        theme = "雨天室内为主" if rainy else ("兴趣优先" if interests else "经典路线")
-        if rainy:
-            note = ("当天有雨，室内点位已排完，剩余点位请按天气临时取舍" if outdoor_fallback
-                    else "当天有雨，已把户外点位换成室内")
-        else:
-            note = "行程较松，可按体力加一两个点位"
-
-        plan_days.append({
-            "index": d + 1, "date": ds,
-            "weekday": w.get("weekday") or ["周一", "周二", "周三", "周四", "周五", "周六", "周日"][date.weekday()],
-            "weather": w.get("weather") or "（暂无预报）",
-            "tmax": w.get("tmax"), "tmin": w.get("tmin"), "rain_prob": w.get("rain_prob"),
-            "theme": theme, "note": note,
-            "attractions": day_attr, "meals": day_meals,
-            "transportation": transport,
-            "transport_cost": TRANSPORT_PER_DAY.get(transport, 20),
-            "items": items,
-        })
-
-    # ---- 酒店：按第一天首个景点就近选，最后一晚算返程 ----
+    # ---- 酒店：补一个「离首站多远」，让人判断住这儿顺不顺路 ----
+    # 前面已经搜过一次拿到了坐标，这里只做本地计算，不再请求外部接口。
     anchor = None
     for day in plan_days:
         for a in day["attractions"]:
@@ -378,17 +715,11 @@ def build_plan(destination, days=2, start_date=None, end_date=None, interests=No
         if anchor:
             break
 
-    hotel = None
-    if not generic:
-        try:
-            args = {"city": city, "level": hotel_level, "limit": 3}
-            if anchor:
-                args["near_lng"], args["near_lat"] = anchor["lng"], anchor["lat"]
-            found = hotel_search(**args)
-            if found.get("items"):
-                hotel = found["items"][0]
-        except Exception:  # noqa: BLE001 酒店失败不影响行程主体
-            hotel = None
+    if hotel and anchor:
+        km = schedule.distance_km((hotel.get("lng"), hotel.get("lat")),
+                                  (anchor["lng"], anchor["lat"]))
+        if km is not None:
+            hotel["distance_km"] = km
 
     nights = max(0, days - 1)
     for i, day in enumerate(plan_days):
@@ -429,6 +760,10 @@ def build_plan(destination, days=2, start_date=None, end_date=None, interests=No
             pass
 
     tips = ["门票与预约：博物馆类多为免费但需提前 1-3 天实名预约"]
+    # 周一闭馆是国内博物馆的惯例，但高德多数 POI 不给这个字段。
+    # 排程时不能硬判（会误杀照常开放的地方），只能在这里提醒一句。
+    if any(datetime.date.fromisoformat(d["date"]).weekday() == 0 for d in plan_days):
+        tips.append("行程里有周一：国内博物馆、部分纪念馆周一闭馆，出发前在官方渠道确认一下")
     if source == "local":
         tips.insert(0, "未配置 AMAP_KEY，点位来自本地示例数据，仅供演示")
     elif source == "empty":
@@ -442,4 +777,13 @@ def build_plan(destination, days=2, start_date=None, end_date=None, interests=No
         "interests": interests, "days": plan_days, "summary": summary, "tips": tips,
         "poi_source": source, "hotel": hotel,
         "weather_source": "open-meteo.com" if weather else "未取到预报",
+        # 纯追加字段：把「数据来自哪、几点取的」摆到台面上
+        "sources": [
+            _source_row("poi", source, stamps["poi"]),
+            _source_row("weather", "open-meteo.com" if weather else "未取到预报",
+                        stamps["weather"]),
+            _source_row("hotel", hotel_source or ("template" if generic else "empty"),
+                        stamps["hotel"]),
+        ],
+        "transit_note": "通勤耗时为直线距离 × 路网系数估算，非实时路况",
     }
