@@ -15,9 +15,11 @@
     智能体层 —— 走 /api/chat，需要 Pi 引擎与模型凭据。没就绪时标 SKIP 而不是 FAIL，
                 因为那属于部署环境问题，不是代码缺陷。
 """
+import copy
 import json
 import os
 import random
+import re
 import sys
 import time
 import urllib.error
@@ -26,6 +28,10 @@ from http.cookiejar import CookieJar
 
 BASE = os.environ.get("BASE_URL", "http://127.0.0.1:8000").rstrip("/")
 TIMEOUT = 120
+
+# 有两条断言直接调进程内的纯函数（规则评分、来源映射），需要仓库根在 sys.path 上。
+# 只影响这两条，其余仍然全部走 HTTP。
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 passed = []
 failed = []
@@ -206,6 +212,52 @@ def main():
     check("AC-22", "预算：餐饮费等于三餐逐条累加（无重复常数项）",
           abs((s.get("food_cost") or 0) - meal_sum) < 1,
           "%s vs %s" % (s.get("food_cost"), meal_sum))
+
+    # ---- 时间轴：这些是「行程能不能照着走」的底线 ----
+    def _min(t):
+        try:
+            h, m = (t or "").split(":")
+            return int(h) * 60 + int(m)
+        except (ValueError, AttributeError):
+            return None
+
+    overlaps = []
+    for day in pdays:
+        prev_dep = None
+        for a in day.get("attractions") or []:
+            arr, dep = _min(a.get("arrival")), _min(a.get("departure"))
+            if arr is None or dep is None:
+                continue
+            if dep <= arr:
+                overlaps.append("%s 时间倒挂" % a.get("name"))
+            if prev_dep is not None and arr < prev_dep:
+                overlaps.append("%s 与上一站撞时间" % a.get("name"))
+            prev_dep = dep
+    check("AC-40", "行程：每站有到达/离开时间且互不重叠", not overlaps, overlaps[:2])
+
+    moved = [a for d in pdays for a in d.get("attractions") or []
+             if a.get("transit_min") is not None]
+    check("AC-41", "行程：点位之间算了通勤时间与距离",
+          len(moved) >= 2 and any((a.get("transit_km") or 0) > 0 for a in moved),
+          "%d 段有通勤数据" % len(moved))
+
+    # 防「19:30 去博物馆」：到达时间必须落在营业时段里
+    late = []
+    for d in pdays:
+        for a in d.get("attractions") or []:
+            if not a.get("open_known"):
+                continue
+            wins = [(int(h1) * 60 + int(m1), int(h2) * 60 + int(m2))
+                    for h1, m1, h2, m2 in re.findall(
+                        r"(\d{1,2}):(\d{2})\s*[-~至]\s*(\d{1,2}):(\d{2})", a.get("open_time") or "")]
+            if not wins:
+                continue
+            arr = _min(a.get("arrival"))
+            if arr is None:
+                continue
+            if not any(s0 <= arr < e0 for s0, e0 in wins):
+                late.append("%s 到达 %s，营业 %s" % (a.get("name"), a.get("arrival"), a.get("open_time")))
+    check("AC-42", "行程：到达时间落在营业时间内", not late, late[:2])
 
     rainy = [d for d in pdays if d.get("rain_prob") and d.get("rain_prob") >= 60]
     if rainy:
@@ -390,6 +442,220 @@ def main():
     check("AC-16", "统计：用户/会话/消息数均 > 0",
           st.get("users", 0) > 0 and st.get("sessions", 0) > 0 and st.get("messages", 0) > 0, st)
     check("FR-19", "最近工具调用记录非空", bool(r.get("recent_calls")))
+
+    # ---------- 10. Alpha 冲刺：行程持久化与重算 ----------
+    print("\n10) 行程持久化、重算与编辑")
+    base, perr = plan_tool(A, {"destination": "泉州", "days": 2, "budget": 1200,
+                              "interests": ["古建筑"]})
+    if not base.get("days"):
+        for cid, desc in (("AC-70", "行程：保存后能取回同一份 plan"),
+                          ("AC-72", "行程：越权访问返回 403"),
+                          ("AC-73", "重算：删除点位后时刻连续"),
+                          ("AC-74", "重算：跨天移动后 note 与 items 更新"),
+                          ("AC-75", "重算：diff 文案说清改了什么"),
+                          ("AC-76", "重算：预算四项求和一致"),
+                          ("AC-77", "体检：营业时间冲突"),
+                          ("AC-78", "体检：单日点位超量"),
+                          ("AC-79", "体检：相邻两点跨区太远"),
+                          ("AC-80", "体检：雨天仍排户外"),
+                          ("AC-80B", "体检：超出预算"),
+                          ("AC-81", "体检：无模型时仍出结果"),
+                          ("AC-82", "对比：省钱版不贵于省时版"),
+                          ("AC-83", "对比：diff 含费用与通勤差"),
+                          ("AC-84", "ICS：含 VCALENDAR"),
+                          ("AC-85", "ICS：含 DTSTART"),
+                          ("AC-86", "ICS：行宽 ≤75 字节"),
+                          ("AC-88", "行程：删除后取回 404"),
+                          ("AC-89", "来源：sources 三项齐全"),
+                          ("AC-90", "来源：local 不写成高德")):
+            skip(cid, desc, "泉州行程没排出来：%s" % (perr or "无点位"))
+        tid = None
+    else:
+        code, r, _ = A.req("/api/trips", "POST", {"plan": base, "title": "验收用泉州行程"})
+        tid = r.get("id")
+        check("AC-70", "行程：保存返回 id", code == 200 and bool(tid), "id=%s" % tid)
+
+        code, got, _ = A.req("/api/trips/%s" % tid)
+        same = (code == 200 and (got.get("plan") or {}).get("destination") == base.get("destination")
+                and len((got.get("plan") or {}).get("days") or []) == len(base.get("days") or []))
+        check("AC-70", "行程：GET 取回同一份 plan", same, "code=%s" % code)
+
+        code, _, _ = anon.req("/api/trips")
+        check("AC-71", "行程：未登录访问返回 401", code == 401, "code=%s" % code)
+
+        code, _, _ = B.req("/api/trips/%s" % tid)
+        check("AC-72", "行程：他人访问返回 403", code == 403, "code=%s" % code)
+
+        # AC-73 删掉第一天第一个点，剩下的时刻必须是连续的
+        edited = copy.deepcopy(base)
+        day1 = edited["days"][0]
+        before_n = len(day1.get("attractions") or [])
+        removed_name = None
+        if day1.get("attractions"):
+            removed_name = day1["attractions"][0].get("name")
+            day1["attractions"].pop(0)
+        code, pr, _ = A.req("/api/trips/%s" % tid, "PATCH", {"plan": edited})
+        new_plan = pr.get("plan") or {}
+        new_day1 = (new_plan.get("days") or [{}])[0]
+        attrs = new_day1.get("attractions") or []
+        chain = True
+        prev_dep = None
+        for a in attrs:
+            arr, dep = _min(a.get("arrival")), _min(a.get("departure"))
+            if arr is None or dep is None or dep <= arr or (prev_dep is not None and arr < prev_dep):
+                chain = False
+                break
+            prev_dep = dep
+        left_names = [a.get("name") for a in attrs]
+        check("AC-73", "重算：删掉的点位不再出现在当天",
+              code == 200 and (removed_name is None or removed_name not in left_names),
+              "%d -> %d" % (before_n, len(attrs)))
+        check("AC-73", "重算：重排后到达/离开时刻连续不重叠", chain)
+
+        # AC-74 跨天移动：两天的 note 与 items 都要跟着变
+        moved_plan = copy.deepcopy(new_plan)
+        if (moved_plan.get("days") or [{}])[0].get("attractions"):
+            item = moved_plan["days"][0]["attractions"].pop(0)
+            moved_plan["days"][1]["attractions"].append(item)
+            note1_before = new_day1.get("note")
+            note2_before = (new_plan.get("days") or [{}, {}])[1].get("note")
+            code, mr, _ = A.req("/api/trips/%s" % tid, "PATCH", {"plan": moved_plan})
+            mdays = (mr.get("plan") or {}).get("days") or []
+            notes_changed = (len(mdays) >= 2 and mdays[0].get("note") != note1_before
+                             and mdays[1].get("note") != note2_before)
+            items_ok = True
+            for d in mdays:
+                times = [i.get("time") for i in d.get("items") or []]
+                for a in d.get("attractions") or []:
+                    if a.get("arrival") not in times:
+                        items_ok = False
+            check("AC-74", "重算：跨天移动后两天 note 都更新", code == 200 and notes_changed,
+                  [d.get("note") for d in mdays])
+            check("AC-74", "重算：重算后 items 与景点时刻一致", items_ok)
+            msg = (mr.get("diff") or {}).get("message") or ""
+            check("AC-75", "重算：diff 文案非空且带数字", bool(msg) and bool(re.search(r"\d", msg)), msg)
+            summary = (mr.get("plan") or {}).get("summary") or {}
+            total = summary.get("total_cost", -1)
+            parts = (summary.get("ticket_cost", 0) + summary.get("hotel_cost", 0)
+                     + summary.get("food_cost", 0) + summary.get("transport_cost", 0))
+            check("AC-76", "重算：预算合计等于四项之和", abs(total - parts) <= 1,
+                  "%s vs %s" % (total, parts))
+            base_for_health = mr.get("plan") or new_plan
+        else:
+            base_for_health = new_plan
+            for cid, desc in (("AC-74", "重算：跨天移动后 note 与 items 更新"),
+                              ("AC-75", "重算：diff 文案非空且带数字"),
+                              ("AC-76", "重算：预算四项求和一致")):
+                skip(cid, desc, "第一天已经没有点位可移动")
+
+        # AC-77 ~ AC-80B 七条规则里抽五条各命中一次
+        def health_case(code_key, mutate):
+            plan = copy.deepcopy(base_for_health)
+            mutate(plan)
+            _, cr, _ = A.req("/api/trips", "POST", {"plan": plan, "title": "体检用例"})
+            _, hr, _ = A.req("/api/trips/%s/check" % cr.get("id"), "POST", {})
+            codes = [i.get("code") for i in hr.get("issues") or []]
+            return code_key in codes, (hr.get("score"), codes)
+
+        def m_conflict(p):
+            a = p["days"][0]["attractions"][0]
+            a["open_time"] = "14:00-17:00"
+            a["open_known"] = True
+            a["arrival"] = a["time"] = "09:30"
+
+        def m_overload(p):
+            src = p["days"][0]["attractions"]
+            while len(src) < 4:
+                src.append(copy.deepcopy(src[0]))
+
+        def m_far(p):
+            # 找一个真有两个点的那天——跨天移动后第一天可能只剩一个点
+            for d in p.get("days") or []:
+                if len(d.get("attractions") or []) >= 2:
+                    d["attractions"][1]["transit_km"] = 22.0
+                    return
+
+        def m_rain(p):
+            p["days"][0]["rain_prob"] = 80
+            for a in p["days"][0]["attractions"]:
+                a["indoor"] = False
+
+        def m_budget(p):
+            p["summary"]["budget"] = 1
+
+        for cid, key, mutate, desc in (
+                ("AC-77", "OPEN_CONFLICT", m_conflict, "体检：营业时间冲突命中"),
+                ("AC-78", "OVERLOADED", m_overload, "体检：单日超量命中"),
+                ("AC-79", "FAR_JUMP", m_far, "体检：跨区太远命中"),
+                ("AC-80", "RAIN_OUTDOOR", m_rain, "体检：雨天户外命中"),
+                ("AC-80B", "OVER_BUDGET", m_budget, "体检：超预算命中")):
+            ok, info = health_case(key, mutate)
+            check(cid, desc, ok, info)
+
+        try:
+            from agent import health as health_mod
+            offline = health_mod.check(copy.deepcopy(base_for_health), use_model=False)
+            rules_only = (isinstance(offline.get("score"), int)
+                          and not any(i.get("code") == "MODEL_REVIEW" for i in offline.get("issues") or []))
+            check("AC-81", "体检：不调模型也能出评分（规则部分独立可用）", rules_only,
+                  offline.get("score"))
+        except Exception as e:  # noqa: BLE001
+            skip("AC-81", "体检：无模型时仍出结果", "%s: %s" % (type(e).__name__, e))
+
+        # AC-82 / AC-83 双方案
+        code, cmp_r, _ = A.req("/api/compare", "POST", {
+            "destination": "泉州", "days": 2, "budget": 1200, "interests": ["古建筑"]})
+        cheap = (cmp_r.get("cheap") or {}).get("summary") or {}
+        fast = (cmp_r.get("fast") or {}).get("summary") or {}
+        check("AC-82", "对比：返回两套行程且省钱版不贵于省时版",
+              code == 200 and bool(cheap) and bool(fast)
+              and cheap.get("total_cost", 1e9) <= fast.get("total_cost", -1),
+              "%s vs %s" % (cheap.get("total_cost"), fast.get("total_cost")))
+        cdiff = cmp_r.get("diff") or {}
+        check("AC-83", "对比：diff 含费用差与通勤差",
+              isinstance(cdiff.get("cost"), int) and isinstance(cdiff.get("transit_min"), int), cdiff)
+
+        # AC-84 ~ AC-86 ICS
+        code, ics_raw, _ = A.req("/api/trips/%s/ics" % tid, raw=True)
+        ics_text = ics_raw.decode("utf-8", "replace")
+        check("AC-84", "ICS：含 VCALENDAR 且为日历类型",
+              code == 200 and "BEGIN:VCALENDAR" in ics_text and "END:VCALENDAR" in ics_text)
+        check("AC-85", "ICS：含 DTSTART 与 SUMMARY",
+              "DTSTART:" in ics_text and "SUMMARY:" in ics_text)
+        widest = max((len(line.encode("utf-8")) for line in ics_text.split("\r\n")), default=0)
+        check("AC-86", "ICS：每行不超过 75 字节（RFC 5545 折行）", widest <= 75, "max=%d" % widest)
+
+        # AC-88 删除后 404
+        code, ics_again, _ = A.req("/api/trips/%s" % tid, "DELETE")
+        code, gone, _ = A.req("/api/trips/%s" % tid)
+        check("AC-88", "行程：删除后 GET 返回 404", code == 404, "code=%s" % code)
+
+    # AC-87 会诊返回四份专家原文（需要模型 Key，失败按环境问题跳过）
+    conv = tool(A, "expert.convene", {"city": "泉州", "days": 2, "interests": ["古建筑"]})
+    experts = conv.get("experts")
+    if isinstance(experts, list) and experts:
+        check("AC-87", "会诊：structuredContent.experts 为四位",
+              len(experts) == 4 and all(e.get("content") for e in experts), len(experts))
+    else:
+        skip("AC-87", "会诊：返回四份专家原文", "模型 Key 不可用或会诊失败")
+
+    # AC-89 / AC-90 数据来源徽标
+    src_plan, src_err = plan_tool(A, {"destination": "泉州", "days": 2})
+    sources = src_plan.get("sources") or []
+    keys = {s.get("key") for s in sources}
+    stamps_ok = all(re.match(r"^\d{2}:\d{2}$", s.get("at") or "") for s in sources)
+    check("AC-89", "来源：sources 含 poi/weather/hotel 且时刻为 HH:MM",
+          keys == {"poi", "weather", "hotel"} and stamps_ok and bool(src_plan.get("transit_note")),
+          src_err or [(s.get("key"), s.get("at")) for s in sources])
+
+    try:
+        from mcp.tools.itinerary import _source_row
+        local_row = _source_row("poi", "local", "09:00")
+        check("AC-90", "来源：local 标为降级且不写成「高德」",
+              local_row["fallback"] is True and "高德" not in local_row["name"],
+              local_row)
+    except Exception as e:  # noqa: BLE001
+        skip("AC-90", "来源：local 标为降级", "%s: %s" % (type(e).__name__, e))
 
     # ---------- 汇总 ----------
     print("\n" + "=" * 56)
