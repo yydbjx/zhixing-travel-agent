@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>智行 · 行程工作台</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<link rel="stylesheet" href="/static/planner.css">
+</head>
+<body>
+
+<!-- ============ 登录 ============ -->
+<div id="auth" class="auth">
+  <div class="auth-card">
+    <div class="auth-brand">
+      <span class="logo">智</span>
+      <div><h1>智行</h1><p>能说，也会做的出行规划智能体</p></div>
+    </div>
+    <div class="auth-tabs">
+      <button class="atab active" data-tab="login">登录</button>
+      <button class="atab" data-tab="register">注册</button>
+    </div>
+    <form id="auth-form" autocomplete="off">
+      <label>用户名<input id="username" name="username" placeholder="给自己起个名字" maxlength="24" required></label>
+      <label>密码<input id="password" name="password" type="password" placeholder="至少 4 位" maxlength="64" required></label>
+      <button class="primary" type="submit" id="auth-submit">登录</button>
+      <p class="hint" id="auth-msg">体验账号 <b>demo / demo1234</b></p>
+    </form>
+  </div>
+</div>
+
+<!-- ============ 工作台 ============ -->
+<div id="app" class="app hidden">
+
+  <header class="topbar">
+    <button class="tb-icon" id="btn-trips" title="历史行程" aria-label="历史行程">
+      <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h10"></path></svg>
+    </button>
+    <div class="tb-brand"><span class="logo">智</span></div>
+    <div class="tb-title">
+      <b id="trip-title">还没有行程</b>
+      <span id="trip-sub">在下面说一句，我来排</span>
+    </div>
+    <div class="tb-actions">
+      <span class="save-state" id="save-state"></span>
+      <button class="tb-btn" data-act="health" title="按规则检查这份行程">体检</button>
+      <button class="tb-btn" data-act="compare" title="省钱版 vs 省时版">对比</button>
+      <button class="tb-btn" data-act="export" title="攻略 / 日历">导出</button>
+      <button class="tb-btn accent" data-act="share" title="生成只读链接">分享</button>
+      <button class="tb-icon only-mobile" id="btn-more" title="更多" aria-label="更多">⋯</button>
+      <button class="tb-icon" id="theme-toggle" title="切换明暗" aria-label="切换明暗">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"></path></svg>
+      </button>
+    </div>
+  </header>
+
+  <div class="stage" id="stage">
+    <aside class="panel panel-left" id="panel-days">
+      <div class="phead">
+        <div class="phead-title"><b>行程</b><span id="days-meta"></span></div>
+        <div class="phead-acts">
+          <button class="ph-icon" id="btn-collapse-left" title="收起左栏">‹</button>
+        </div>
+      </div>
+      <div class="change-bar" id="change-bar" hidden></div>
+      <div class="pbody" id="days-body"></div>
+      <div class="pfoot" id="cost-bar"></div>
+    </aside>
+
+    <div class="splitter" data-split="left" role="separator" aria-orientation="vertical" title="拖动调整宽度，双击复位">
+      <span class="grip"></span>
+    </div>
+
+    <section class="panel panel-center" id="panel-map">
+      <div class="map" id="map"></div>
+      <div class="map-legend" id="map-legend"></div>
+    </section>
+
+    <div class="splitter" data-split="right" role="separator" aria-orientation="vertical" title="拖动调整宽度，双击复位">
+      <span class="grip"></span>
+    </div>
+
+    <aside class="panel panel-right" id="panel-places">
+      <div class="places-head">
+        <button class="add-place" id="btn-add-place">
+          <span>＋</span> 添加地点 / 活动
+        </button>
+        <div class="searchrow">
+          <label class="search">
+            <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"></circle><path d="M20 20l-3.5-3.5"></path></svg>
+            <input id="place-q" type="text" placeholder="搜索" autocomplete="off">
+          </label>
+        </div>
+        <div class="filterrow">
+          <button class="chip" id="f-show">全部 <i id="f-show-n"></i><span class="caret">⌄</span></button>
+          <button class="ph-icon" id="f-cat" title="分类" aria-label="分类">
+            <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="4" y="4" width="6.5" height="6.5" rx="1.4"></rect><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.4"></rect><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.4"></rect><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.4"></rect></svg>
+          </button>
+          <button class="ph-icon" id="f-rate" title="评分下限" aria-label="评分下限">
+            <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M12 4.5l2.3 4.7 5.2.7-3.8 3.7.9 5.2-4.6-2.4-4.6 2.4.9-5.2L4.5 9.9l5.2-.7z"></path></svg>
+          </button>
+          <button class="ph-icon" id="f-sort" title="排序" aria-label="排序">
+            <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M8 5v14M5 8l3-3 3 3M16 19V5M13 16l3 3 3-3"></path></svg>
+          </button>
+        </div>
+      </div>
+      <div class="ptabs" id="pool-tabs">
+        <button class="on" data-tab="places">地点 <i id="n-places">0</i></button>
+        <button data-tab="food">美食 <i id="n-food">0</i></button>
+      </div>
+      <div class="plist" id="places-list"></div>
+    </aside>
+  </div>
+
+  <div class="empty-stage" id="empty-stage" hidden>
+    <div class="empty-card">
+      <p class="eyebrow">智行 · 行程工作台</p>
+      <h1>想去哪儿？</h1>
+      <p class="lede">说一句话，我先把行程排出来。之后可以直接改——拖一下、加一个点，或者跟下面说「第二天下午换成室内」，改哪了会标给你看。</p>
+      <div class="examples">
+        <button data-say="泉州 2 天，预算 1200，想看古建筑">泉州 2 天，预算 1200，古建筑</button>
+        <button data-say="成都 3 天，美食为主，住得舒服点">成都 3 天，美食为主</button>
+        <button data-say="西安 2 天，博物馆和夜景，预算 1000">西安 2 天，博物馆和夜景</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="mtabs" id="mtabs">
+    <button class="on" data-panel="days">行程</button>
+    <button data-panel="map">地图</button>
+    <button data-panel="places">地点</button>
+  </div>
+
+  <div class="pill-dock">
+    <div class="thread" id="thread" hidden>
+      <div class="thread-head">
+        <span>与智行的对话</span>
+        <button class="th-close" id="thread-close" aria-label="收起">收起</button>
+      </div>
+      <div class="thread-body" id="thread-body"></div>
+    </div>
+    <div class="pill" id="pill">
+      <button class="pill-agent" id="pill-agent" title="展开对话">智</button>
+      <textarea id="pill-input" rows="1" placeholder="说一句：把第二天下午换成室内"></textarea>
+      <button class="pill-send" id="pill-send" title="发送" aria-label="发送">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"></path></svg>
+      </button>
+    </div>
+    <div class="pill-status" id="pill-status"></div>
+  </div>
+
+  <div class="drawer-mask" id="drawer-mask" hidden>
+    <aside class="drawer">
+      <div class="drawer-head">
+        <b>历史行程</b>
+        <button class="ph-icon" id="drawer-close" aria-label="关闭">✕</button>
+      </div>
+      <button class="drawer-new" id="btn-new-trip">＋ 新建行程</button>
+      <button class="drawer-new" id="btn-settings">设置</button>
+      <div class="drawer-list" id="trip-list"></div>
+    </aside>
+  </div>
+</div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="/static/planner.js"></script>
+</body>
+</html>

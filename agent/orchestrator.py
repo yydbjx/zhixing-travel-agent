@@ -57,7 +57,8 @@ def _engine():
 
 class Agent(object):
     # ---------------- 对外入口 ----------------
-    def respond(self, text, history=None, session_id=None, user_id=None, stream=None, files=None):
+    def respond(self, text, history=None, session_id=None, user_id=None, stream=None, files=None,
+                extra_context=None):
         started = time.time()
         # 异步抽取长期记忆，立即返回，不拖慢本轮
         memory.extract_async(user_id, text)
@@ -182,6 +183,12 @@ class Agent(object):
                 prompt = ("[我对你的长期了解，来自之前的对话]\n%s\n\n" % mem) + prompt
                 steps.append({"title": "带上长期记忆", "kind": "thought",
                               "detail": "注入 %d 条用户档案" % len(mem.splitlines())})
+
+            # 工作台里改行程时，模型必须知道现在排到哪了，否则每次都会从零重排
+            if extra_context:
+                prompt = extra_context + "\n\n[本轮请求]\n" + prompt
+                steps.append({"title": "读当前行程", "kind": "thought",
+                              "detail": "在已有行程上修改，不是重新排一份"})
 
             done, err = sess.ask(prompt, on_event)
         except Exception as e:  # noqa: BLE001 Pi 挂了也不能让 Web 应用跟着挂

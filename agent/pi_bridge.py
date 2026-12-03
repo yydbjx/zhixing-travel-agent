@@ -272,9 +272,11 @@ _PRETTY = {
     "poi_geocode": "poi.geocode",
     "geocode_search_city": "geocode.search_city",
     "expert_convene": "expert.convene",
+    "itinerary_revise": "itinerary.revise",
 }
 _CARD = {
     "itinerary_build_plan": "itinerary",
+    "itinerary_revise": "itinerary",
     "weather_get_forecast": "weather",
     "route_plan_route": "route",
     "hotel_search": "hotel",

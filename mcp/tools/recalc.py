@@ -142,6 +142,49 @@ def diff_of(before_plan, after_plan, skipped=None):
     }
 
 
+def _flat(plan):
+    """把行程摊平成「按名字索引」的点位表，用来做逐项比对。"""
+    rows = {}
+    for day in (plan or {}).get("days") or []:
+        for pos, a in enumerate(day.get("attractions") or []):
+            if a.get("skipped") or not a.get("name"):
+                continue
+            rows[a["name"]] = {
+                "day": day.get("index"), "pos": pos, "name": a["name"],
+                "arrival": a.get("arrival") or a.get("time") or "",
+            }
+    return rows
+
+
+def item_diff(before_plan, after_plan):
+    """逐项差异：新增 / 移除 / 跨天移动 / 时刻变化。
+
+    前端靠这个给卡片打「改」标、在变更条里列清单。
+    只比总量的话，用户只知道「多了 40 分钟」，不知道是哪一站被挪了。
+    """
+    before, after = _flat(before_plan), _flat(after_plan)
+    added = [{"day": v["day"], "name": n, "time": v["arrival"]}
+             for n, v in after.items() if n not in before]
+    removed = [{"day": v["day"], "name": n, "time": v["arrival"]}
+               for n, v in before.items() if n not in after]
+    moved, retimed = [], []
+    for name, cur in after.items():
+        old = before.get(name)
+        if not old:
+            continue
+        if old["day"] != cur["day"]:
+            moved.append({"name": name, "from_day": old["day"], "to_day": cur["day"],
+                          "to_time": cur["arrival"]})
+        elif old["arrival"] != cur["arrival"]:
+            retimed.append({"day": cur["day"], "name": name,
+                            "from": old["arrival"], "to": cur["arrival"]})
+    return {
+        "added": added, "removed": removed, "moved": moved, "retimed": retimed,
+        "counts": {"added": len(added), "removed": len(removed),
+                   "moved": len(moved), "retimed": len(retimed)},
+    }
+
+
 def recompute(plan, home=None, transport=None):
     """返回重算后的新 plan（深拷贝），并附一份 diff。"""
     new = copy.deepcopy(plan or {})

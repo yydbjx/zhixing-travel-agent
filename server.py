@@ -57,6 +57,36 @@ def _ensure_demo_user():
         print("[warn] 体验账号创建失败：%s" % err)
 
 
+def _trip_digest(plan, edit_token=None):
+    """把当前行程压成一段给模型看的摘要。
+
+    只说「D1 上午开元寺」不够：模型要判断「往后挪半小时会不会撞上关门」，
+    必须看到具体时刻和停留时长。
+    """
+    plan = plan or {}
+    s = plan.get("summary") or {}
+    lines = ["[当前行程] %s %s 天，%s 起；预算 %s，当前预计 %s 元" % (
+        plan.get("destination") or "未定", plan.get("days_count") or 1,
+        plan.get("start_date") or "未定", s.get("budget") or "未给", s.get("total_cost") or 0)]
+    for day in plan.get("days") or []:
+        bits = []
+        for a in day.get("attractions") or []:
+            if a.get("skipped"):
+                continue
+            bits.append("%s %s（停留 %s 分）" % (
+                a.get("arrival") or a.get("time") or "?", a.get("name") or "",
+                a.get("visit_duration") or "?"))
+        for m in day.get("meals") or []:
+            bits.append("%s %s" % (m.get("time") or "?", m.get("name") or ""))
+        lines.append("D%s %s：%s" % (day.get("index"), day.get("date") or "", "；".join(bits)))
+    lines.append("修改要求：只动用户这次明确提到的部分，其余天和点位保持原样。")
+    if edit_token:
+        lines.append("[本轮修改令牌] %s" % edit_token)
+        lines.append("要改这份行程，调用 itinerary.revise(edit_token=上面那串, day=..., indoor_slot=..., "
+                     "remove=[...], add=[...])；不要用 build_plan 重排，重排会把没让改的天也换掉。")
+    return "\n".join(lines)
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "Zhixing/" + config.APP_VERSION
     protocol_version = "HTTP/1.1"
@@ -147,7 +177,7 @@ class Handler(BaseHTTPRequestHandler):
         query = parse_qs(urlparse(self.path).query)
 
         if method == "GET" and (path == "/" or path == "/index.html"):
-            return self._static("index.html")
+            return self._static("planner.html")
         if method == "GET" and path.startswith("/static/"):
             return self._static(path[len("/static/"):])
         if method == "GET" and path == "/favicon.ico":
@@ -375,7 +405,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self._error(400, "消息不能为空")
             if len(text) > 500:
                 return self._error(400, "消息太长了，请控制在 500 字以内")
-            sid = body.get("session_id")
+            trip, err = self._load_trip(body, user)
+            if err:
+                return err
+            trip_id = trip["id"] if trip else None
+            edit_token = db.create_edit_scope(trip_id, user["id"]) if trip_id else None
+            sid = body.get("session_id") or (trip or {}).get("session_id")
             if not sid:
                 sid = db.create_session(user["id"])  # 标题由模型首轮后概括，先留空
             else:
@@ -424,7 +459,11 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 emit({"t": "hello", "session_id": sid})
                 result = AGENT.respond(text, session_id=sid, user_id=user["id"],
-                                      stream=on_rec, files=body.get("attachments"))
+                                      stream=on_rec, files=body.get("attachments"),
+                                      extra_context=_trip_digest(trip["plan"], edit_token) if trip else None)
+                applied = self._apply_trip(user, sid, result, trip_id)
+                if applied:
+                    result["trip"] = applied
                 db.add_message(sid, "assistant", result["reply"], result["steps"], result["cards"])
                 sessions = db.list_sessions(user["id"])
                 title = next((s["title"] for s in sessions if s["id"] == sid), "新对话")
@@ -454,7 +493,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self._error(400, "消息不能为空")
             if len(text) > 500:
                 return self._error(400, "消息太长了，请控制在 500 字以内")
-            sid = body.get("session_id")
+            trip, err = self._load_trip(body, user)
+            if err:
+                return err
+            trip_id = trip["id"] if trip else None
+            edit_token = db.create_edit_scope(trip_id, user["id"]) if trip_id else None
+            sid = body.get("session_id") or (trip or {}).get("session_id")
             if not sid:
                 sid = db.create_session(user["id"])  # 标题由模型首轮后概括，先留空
             else:
@@ -466,7 +510,11 @@ class Handler(BaseHTTPRequestHandler):
                     return self._error(403, "无权访问该会话")
             db.add_message(sid, "user", text)
             result = AGENT.respond(text, session_id=sid, user_id=user["id"],
-                                   files=body.get("attachments"))
+                                   files=body.get("attachments"),
+                                   extra_context=_trip_digest(trip["plan"], edit_token) if trip else None)
+            applied = self._apply_trip(user, sid, result, trip_id)
+            if applied:
+                result["trip"] = applied
             db.add_message(sid, "assistant", result["reply"], result["steps"], result["cards"])
             sessions = db.list_sessions(user["id"])
             title = next((s["title"] for s in sessions if s["id"] == sid), "新对话")
@@ -482,6 +530,62 @@ class Handler(BaseHTTPRequestHandler):
         return self._error(404, "接口不存在：%s" % path)
 
     # ---------------- 行程 ----------------
+    def _load_trip(self, body, user):
+        """对话里带了 trip_id 就把它取出来；顺带把 403 / 404 分开。
+
+        第二个返回值只用来表示「错误已经发回去了」——_error() 本身返回 None，
+        直接拿它当 err 判断会漏掉，继续往下跑。
+        """
+        raw = (body or {}).get("trip_id")
+        if not raw:
+            return None, None
+        try:
+            tid = int(raw)
+        except (TypeError, ValueError):
+            self._error(400, "行程 id 不合法")
+            return None, "sent"
+        trip = db.get_trip(tid, user["id"])
+        if trip:
+            return trip, None
+        if db.trip_owner(tid) is not None:
+            self._error(403, "无权访问该行程")
+        else:
+            self._error(404, "行程不存在")
+        return None, "sent"
+
+    def _apply_trip(self, user, session_id, result, trip_id):
+        """把这一轮工具排出来的行程写回工作台，并算一份逐项差异。
+
+        不在这里调 recompute：重算是给「用户手改顺序」用的；agent 这一轮
+        返回的本来就是完整时间轴，再算一遍只会凭空挪时刻、白添几条改动。
+        """
+        card = next((c for c in result.get("cards") or [] if c.get("type") == "itinerary"), None)
+        if not card or not isinstance(card.get("data"), dict):
+            return None
+        fresh = card["data"]
+        old = {}
+        if trip_id:
+            trip = db.get_trip(trip_id, user["id"])
+            if not trip:
+                return None
+            old = trip["plan"] or {}
+
+        fresh["diff"] = recalc.diff_of(old, fresh)
+        if trip_id:
+            change = recalc.item_diff(old, fresh)
+            db.update_trip_plan(trip_id, user["id"], fresh)
+            tid = trip_id
+            created = False
+        else:
+            # 第一次生成不是「改动」，别把整份行程报成「新增 6 处」
+            change = {"added": [], "removed": [], "moved": [], "retimed": [],
+                      "counts": {"added": 0, "removed": 0, "moved": 0, "retimed": 0}}
+            tid = db.create_trip(user["id"], None, fresh, session_id)
+            created = True
+        return {"id": tid, "plan": fresh, "change": change, "created": created,
+                "message": None if created else (fresh.get("diff") or {}).get("message"),
+                "saved_at": db.now()}
+
     def _trip_route(self, method, path, user):
         """路由解析沿用 /api/sessions/{id} 的写法：前缀匹配 + 分割，不另造一套。"""
         parts = path.strip("/").split("/")
@@ -528,7 +632,8 @@ class Handler(BaseHTTPRequestHandler):
             fresh["diff"] = recalc.diff_of((old or {}).get("plan") or {}, fresh, skipped)
             if not db.update_trip_plan(tid, user["id"], fresh):
                 return self._error(404, "行程不存在")
-            return self._json({"ok": True, "plan": fresh, "diff": fresh.get("diff")})
+            return self._json({"ok": True, "plan": fresh, "diff": fresh.get("diff"),
+                               "change": recalc.item_diff((old or {}).get("plan") or {}, fresh)})
 
         if tail == "check" and method == "POST":
             trip = db.get_trip(tid, user["id"])

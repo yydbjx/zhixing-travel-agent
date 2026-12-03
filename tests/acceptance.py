@@ -136,10 +136,14 @@ def main():
     code, html, _ = anon.req("/", raw=True)
     check("FR-20", "首页可访问且含登录表单", code == 200 and b"auth-form" in html)
     check("FR-20", "首页 HTML 正常返回", code == 200 and b"<html" in html.lower())
+    panels = (b'id="panel-days"', b'id="panel-map"', b'id="panel-places"', b'id="pill"')
+    check("AC-91", "工作台：首页是三面板 + 底部胶囊",
+          code == 200 and all(k in html for k in panels),
+          [k.decode() for k in panels if k not in html])
 
     code, st, _ = anon.req("/api/status")
     tools_n = st.get("tools")
-    check("FR-19", "/api/status 报告工具数量为 9", tools_n == 9, "tools=%s" % tools_n)
+    check("FR-19", "/api/status 报告工具数量为 10", tools_n == 10, "tools=%s" % tools_n)
     pi_ready = bool((st.get("engine") or {}).get("llm_enabled"))
     amap_ready = bool(st.get("amap"))
     print("  · 环境：Pi 引擎 %s ｜ 高德 %s" % ("就绪" if pi_ready else "未就绪",
@@ -329,8 +333,11 @@ def main():
               "route.plan_route" in names and "itinerary.build_plan" in names, names)
         code, ask, _ = A.req("/api/chat", "POST", {"message": "帮我排个行程"})
         ask_tools = [x for x in ask.get("steps") or [] if x.get("kind") == "tool"]
-        check("AC-10", "智能体：缺目的地时反问而不是瞎猜",
-              not ask_tools and "目的地" in (ask.get("reply") or ""))
+        ask_text = ask.get("reply") or ""
+        # 模型有时问「去哪儿」而不是「目的地」，两种都算反问；关键是别乱调工具编一座城市
+        asked = any(k in ask_text for k in ("目的地", "去哪", "哪个城市"))
+        check("AC-10", "智能体：缺目的地时反问而不是瞎猜", not ask_tools and asked,
+              ask_text[:40])
 
     # ---------- 5.5 流式 / 设置 / 记忆 / 打断 ----------
     print("\n5.5) 流式、设置、记忆")
@@ -417,7 +424,7 @@ def main():
           (r.get("result") or {}).get("protocolVersion"))
     r = mcp(anon, "tools/list")
     tools = (r.get("result") or {}).get("tools") or []
-    check("AC-13", "tools/list 返回 9 个工具", len(tools) == 9, [t["name"] for t in tools])
+    check("AC-13", "tools/list 返回 10 个工具", len(tools) == 10, [t["name"] for t in tools])
     check("AC-13", "每个工具带 inputSchema", all(t.get("inputSchema") for t in tools))
     sc = tool(anon, "route.plan_route", {"origin": "广州", "destination": "深圳"})
     check("AC-14", "tools/call 返回结构化里程", (sc.get("distance_km") or 0) > 50, sc.get("distance_km"))

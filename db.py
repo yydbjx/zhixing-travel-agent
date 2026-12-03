@@ -91,6 +91,12 @@ def _connect():
             created_at TEXT NOT NULL
         );
         CREATE INDEX IF NOT EXISTS idx_shares_trip ON shares(trip_id);
+        CREATE TABLE IF NOT EXISTS edit_scopes (
+            token      TEXT PRIMARY KEY,
+            trip_id    INTEGER NOT NULL,
+            user_id    INTEGER NOT NULL,
+            expires_at TEXT NOT NULL
+        );
         """
     )
     conn.commit()
@@ -404,3 +410,31 @@ def get_share(token):
         return None
     return {"trip_id": row["trip_id"], "user_id": row["user_id"], "title": row["title"],
             "username": row["username"], "plan": _plan_loads(row["plan_json"])}
+
+
+# ---------------- 一次性修改令牌 ----------------
+# MCP 工具跑在独立子进程里，拿不到 Web 端的用户身份。改行程时发一个短时令牌，
+# 工具凭它只读得到这一份行程，既不暴露别人的数据，也不用把整份 plan 塞进 prompt。
+
+def create_edit_scope(trip_id, user_id, ttl=900):
+    token = secrets.token_urlsafe(12)
+    expires = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(time.time() + ttl))
+    with _LOCK:
+        conn = _connect()
+        conn.execute("DELETE FROM edit_scopes WHERE expires_at < ?", (now(),))
+        conn.execute("INSERT INTO edit_scopes(token, trip_id, user_id, expires_at) VALUES (?,?,?,?)",
+                     (token, trip_id, user_id, expires))
+        conn.commit()
+    return token
+
+
+def get_edit_scope(token):
+    token = (token or "").strip()
+    if not token:
+        return None
+    with _LOCK:
+        conn = _connect()
+        row = conn.execute(
+            "SELECT trip_id, user_id FROM edit_scopes WHERE token = ? AND expires_at >= ?",
+            (token, now())).fetchone()
+    return {"trip_id": row["trip_id"], "user_id": row["user_id"]} if row else None
