@@ -912,25 +912,72 @@
       interests: p.interests, start_date: p.start_date
     } }).then(function (r) {
       var cheap = r.cheap || {}, fast = r.fast || {}, d = r.diff || {};
-      function col(plan, tag, sub) {
+      var labels = { cheap: "省钱版", fast: "省时版" };
+      function col(plan, key, tag, sub) {
         var s = plan.summary || {};
         var days = (plan.days || []).map(function (day) {
           var names = (day.attractions || []).map(function (a) { return a.name; }).join("、");
           return '<div class="cmp-day"><b>D' + day.index + "</b>" + escapeHtml(names || "自由活动") + "</div>";
         }).join("");
-        return '<div class="cmp-col"><div class="cmp-tag">' + tag + '</div><div class="cmp-total">¥' +
+        return '<div class="cmp-col" data-pick="' + key + '" role="button" tabindex="0">' +
+          '<div class="cmp-tag">' + tag + '</div><div class="cmp-total">¥' +
           (s.total_cost || 0) + '</div><div class="cmp-meta">' + sub + " · 通勤 " + transitOf(plan) +
-          " 分 · " + spotsOf(plan) + " 个点</div>" + days + "</div>";
+          " 分 · " + spotsOf(plan) + " 个点</div>" + days +
+          '<button class="cmp-use" data-pick="' + key + '">采用' + labels[key] + '</button></div>';
       }
       var cost = d.cost || 0, tr = d.transit_min || 0;
       var bits = [cost === 0 ? "两版花费相同" : "省时版" + (cost > 0 ? "贵 " + cost : "便宜 " + (-cost)) + " 元"];
       bits.push(tr === 0 ? "通勤相同" : "市内通勤" + (tr < 0 ? "少 " + (-tr) : "多 " + tr) + " 分钟");
-      mask.querySelector(".sheet-body").innerHTML = '<div class="cmp-grid">' +
-        col(cheap, "省钱版", "经济住宿 · 公交") + col(fast, "省时版", "舒适住宿 · 自驾") +
-        '</div><div class="cmp-diff">' + escapeHtml(bits.join("，")) + "</div>";
+      var body = mask.querySelector(".sheet-body");
+      body.innerHTML = '<div class="cmp-grid">' +
+        col(cheap, "cheap", "省钱版", "经济住宿 · 公交") +
+        col(fast, "fast", "省时版", "舒适住宿 · 自驾") +
+        '</div><div class="cmp-diff">' + escapeHtml(bits.join("，")) +
+        '</div><p class="cmp-hint">点任意一列（或底部按钮）采用这套方案，主视图会立刻换过去，并标出与当前行程的差异。</p>';
+
+      body.addEventListener("click", function (e) {
+        var pick = e.target.closest("[data-pick]");
+        if (!pick) { return; }
+        var key = pick.dataset.pick;
+        mask.remove();
+        usePlan(key === "cheap" ? cheap : fast, labels[key]);
+      });
+      body.addEventListener("keydown", function (e) {
+        if (e.key !== "Enter" && e.key !== " ") { return; }
+        var pick = e.target.closest("[data-pick]");
+        if (!pick) { return; }
+        e.preventDefault();
+        pick.click();
+      });
     }).catch(function (e) {
       mask.querySelector(".sheet-body").innerHTML = '<div class="list-hint">对比失败：' + escapeHtml(e.message) + "</div>";
     });
+  }
+
+  /* 采用对比里的某一版：写回当前行程，主视图直接换过去 */
+  function usePlan(plan, label) {
+    if (!plan || !plan.days) { return; }
+    if (!hasPlan() || !S.tripId) {
+      return api("/api/trips", { method: "POST", body: { plan: cleanPlan(plan) } })
+        .then(function (r) { return loadTrip(r.id); })
+        .then(function () { toast("已采用" + label); })
+        .catch(function (e) { toast("采用失败：" + e.message); });
+    }
+    pushHist();
+    setSaveState("保存中…");
+    return api("/api/trips/" + S.tripId, { method: "PATCH", body: { plan: cleanPlan(plan) } })
+      .then(function (r) {
+        S.plan = r.plan;
+        S.plan.__tripId = S.tripId;
+        S.sel = null;
+        S.change = { items: r.change, message: (r.diff || {}).message, at: Date.now() };
+        S.lastSaved = hmNow();
+        setSaveState("已保存 " + S.lastSaved);
+        S.resetScroll = true;
+        renderAll(true);
+        toast("已采用" + label + "，左边标出了改动，可撤销");
+      })
+      .catch(function (e) { toast("采用失败：" + e.message); });
   }
 
   function transitOf(plan) {

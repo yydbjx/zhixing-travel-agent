@@ -434,3 +434,12 @@ html[data-theme="dark"] .sheet-mask { background: rgba(0, 0, 0, .55); }
 .set-form .row .primary { flex: 1; }
 .set-form .ghost { padding: 10px 14px; border: 1px solid var(--line); border-radius: 9px;
   background: none; color: var(--warn); font-size: 12.5px; }
+
+/* ---------- 对比方案可点选 ---------- */
+.cmp-col { cursor: pointer; transition: border-color .15s, box-shadow .15s; }
+.cmp-col:hover, .cmp-col:focus-visible { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); outline: none; }
+.cmp-use { width: 100%; margin-top: 12px; padding: 8px; border-radius: 8px; font-size: 12.5px;
+  font-weight: 600; border: 1px solid var(--line); background: var(--panel-2); color: var(--accent-2); }
+.cmp-col:hover .cmp-use { background: var(--accent); border-color: var(--accent); color: #251605; }
+html[data-theme="dark"] .cmp-col:hover .cmp-use { color: #201509; }
+.cmp-hint { margin: 10px 0 0; font-size: 11.5px; color: var(--muted); line-height: 1.7; }
