@@ -19,6 +19,7 @@
     map: null, layer: null, markers: {}, legend: null,
     busy: false, booted: false, drag: null, mobile: "days",
     wLeft: 344, wRight: 320, lc: false, rc: false, collapsedDays: {},
+    multi: { on: false, side: null, pick: {} }, press: null, justDragged: false,
     addDay: 1
   };
 
@@ -139,6 +140,7 @@
       stage.classList.remove("m-days", "m-map", "m-places");
     }
     if (S.map) { setTimeout(function () { S.map.invalidateSize(); }, 100); }
+    if (typeof placeDock === "function") { placeDock(); }
   }
 
   /* ---------------- 主题 ---------------- */
@@ -167,6 +169,8 @@
       S.plan.__tripId = t.id;
       S.sessionId = t.session_id || null;
       S.sel = null; S.change = null; S.hist = [];
+      S.multi = { on: false, side: null, pick: {} };
+      document.body.classList.remove("multi");
       S.lastSaved = String(t.updated_at || "").slice(11, 16);
       setSaveState(S.lastSaved ? "已保存 " + S.lastSaved : "");
       S.resetScroll = true;
@@ -179,6 +183,8 @@
   function newTrip() {
     S.tripId = null; S.plan = null; S.sessionId = null;
     S.pool = []; S.change = null; S.sel = null; S.hist = [];
+    S.multi = { on: false, side: null, pick: {} };
+    document.body.classList.remove("multi");
     setSaveState("");
     renderAll();
     mapClear();
@@ -196,6 +202,7 @@
     renderDays();
     renderCost();
     renderPool();
+    renderBulks();
     renderChangeBar();
     if (ok) { mapPaint(fit); } else { mapClear(); }
   }
@@ -279,8 +286,12 @@
         if (a.visit_duration) { meta.push("约 " + (Math.round(a.visit_duration / 6) / 10) + "h"); }
         if (a.transit_min) { meta.push("通勤 " + a.transit_min + " 分"); }
         if (a.ticket_price) { meta.push("¥" + a.ticket_price); }
-        var cls = "spot" + (sel ? " sel" : "") + (sets.add[a.name] || sets.move[a.name] || sets.time[a.name] ? " chg" : "");
-        return '<article class="' + cls + '" draggable="true" tabindex="0" data-day="' + day.index + '" data-idx="' + r.ai + '">' +
+        var multi = S.multi.on && S.multi.side === "days";
+        var pickKey = "s" + day.index + ":" + r.ai;
+        var cls = "spot" + (sel ? " sel" : "") + (sets.add[a.name] || sets.move[a.name] || sets.time[a.name] ? " chg" : "") +
+          (multi ? " picking" : "") + (multi && S.multi.pick[pickKey] ? " picked" : "");
+        return '<article class="' + cls + '" tabindex="0" data-day="' + day.index + '" data-idx="' + r.ai + '">' +
+          (multi ? '<i class="tick' + (S.multi.pick[pickKey] ? " on" : "") + '">✓</i>' : "") +
           '<span class="tm">' + escapeHtml(a.arrival || a.time || "—") + "</span>" +
           '<div><div class="nm">' + escapeHtml(a.name) + badgeOf(a, sets) + "</div>" +
           '<div class="mt">' + escapeHtml(meta.join(" · ") || "停留时长未定") + "</div></div>" +
@@ -289,8 +300,10 @@
       }).join("");
 
       var collapsed = S.collapsedDays[day.index] ? " collapsed" : "";
+      var note = (day.user_note || "").trim();
+      var last = di === days.length - 1;
       return '<section class="day' + collapsed + '" data-day="' + day.index + '">' +
-        '<header class="day-h" data-dayhead="' + day.index + '">' +
+        '<header class="day-h" data-dayhead="' + day.index + '" title="拖动可调整天数顺序">' +
         '<button class="day-chev" data-daytoggle="' + day.index + '" aria-label="折叠这天">▾</button>' +
         '<span class="dnum' + (di ? " d" + Math.min(di + 1, 4) : "") + '">D' + day.index + "</span>" +
         '<span class="ddate">' + escapeHtml(md(day.date)) + " " + escapeHtml(day.weekday || "") + "</span>" +
@@ -298,8 +311,12 @@
         (day.tmax != null ? " " + day.tmin + "~" + day.tmax + "℃" : "") + "</span>" +
         "<em>" + (day.attractions || []).filter(function (a) { return !a.skipped; }).length + " 个点</em>" +
         '<button class="day-more" data-daymenu="' + day.index + '" aria-label="这天更多">⋯</button></header>' +
+        '<button class="day-note' + (note ? " has" : "") + '" data-note="' + day.index + '">' +
+        (note ? escapeHtml(note) : "＋ 加一句备注") + "</button>" +
         '<div class="day-body"><div class="items" data-drop="' + day.index + '">' + inner +
-        '<button class="add-inline" data-add="' + day.index + '">＋ 添加地点</button></div></div></section>';
+        '<button class="add-inline" data-add="' + day.index + '">＋ 添加地点</button></div></div>' +
+        (last ? '<button class="day-add" data-addday="' + day.index + '">＋ 加一天</button>' : "") +
+        "</section>";
     }).join("");
 
     body.scrollTop = S.resetScroll ? 0 : keepTop;
@@ -339,11 +356,15 @@
     if (n.moved) { parts.push("换天 " + n.moved); }
     if (n.retimed) { parts.push("时刻变 " + n.retimed); }
     var removed = (c.items.removed || []).map(function (x) { return x.name; });
+    var skipped = c.skipped || [];
     if (!parts.length && !c.message) { bar.hidden = true; return; }
     bar.hidden = false;
     bar.innerHTML = '<span class="cb-dot"></span><div class="cb-txt"><b>本次改动</b>　' +
       escapeHtml(parts.join(" · ") || "已更新") +
       (removed.length ? '<small>移除：<span class="removed">' + escapeHtml(removed.join("、")) + "</span></small>" : "") +
+      (skipped.length ? "<small>没排上：" + escapeHtml(skipped.map(function (x) {
+        return x.name + "（" + x.reason + "）";
+      }).join("、")) + "</small>" : "") +
       (c.message ? "<small>" + escapeHtml(c.message) + "</small>" : "") +
       '</div><button class="cb-btn" id="cb-undo">撤销</button>' +
       '<button class="cb-btn" id="cb-close">✕</button>';
@@ -533,15 +554,20 @@
       box.innerHTML = '<div class="list-hint">没有符合条件的地点。<br>换个关键词，或把筛选放宽。</div>';
       return;
     }
+    var multi = S.multi.on && S.multi.side === "pool";
     box.innerHTML = list.map(function (p) {
       var at = plannedAt(p.name);
       var sel = S.sel && S.sel.name === p.name;
+      var pickKey = "p" + p.name;
       var photo = (p.photos || [])[0];
       var avatar = photo
         ? '<span class="avatar" style="--c:' + colorOf(p) + '"><img src="' + escapeHtml(photo) +
           '" alt="" loading="lazy" onerror="this.style.display=\'none\'"></span>'
         : '<span class="avatar" style="--c:' + colorOf(p) + '">' + escapeHtml((p.name || "?").slice(0, 1)) + "</span>";
-      return '<div class="prow' + (at ? " planned" : "") + (sel ? " sel" : "") + '" draggable="true" data-name="' + escapeHtml(p.name) + '">' +
+      return '<div class="prow' + (at ? " planned" : "") + (sel ? " sel" : "") +
+        (multi ? " picking" : "") + (multi && S.multi.pick[pickKey] ? " picked" : "") +
+        '" data-name="' + escapeHtml(p.name) + '">' +
+        (multi ? '<i class="tick' + (S.multi.pick[pickKey] ? " on" : "") + '">✓</i>' : "") +
         avatar +
         "<div><div class=\"nm\">" + escapeHtml(p.name) +
         (p.rating ? '<span class="rating">★' + p.rating + "</span>" : "") + "</div>" +
@@ -629,7 +655,11 @@
         S.lastSaved = hmNow();
         setSaveState("已保存 " + S.lastSaved);
         if (r.change) {
-          S.change = { items: r.change, message: (r.diff || {}).message, at: Date.now() };
+          var d = r.diff || {};
+          S.change = { items: r.change, message: d.message, skipped: d.skipped || [], at: Date.now() };
+          if ((d.skipped || []).length) {
+            toast(d.skipped.length + " 个点位没排上（营业时间或时间不够），已从当天移出");
+          }
         }
         renderAll();
       })
@@ -715,53 +745,377 @@
   }
 
   /* ---------------- 拖拽 ---------------- */
+  /* ---------------- 天数：加 / 删 / 重排 ---------------- */
+  var WD = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
+
+  function ymd(d) {
+    return d.getFullYear() + "-" + ("0" + (d.getMonth() + 1)).slice(-2) + "-" + ("0" + d.getDate()).slice(-2);
+  }
+
+  function dayDate(offset) {
+    var base = (S.plan && S.plan.start_date) || "";
+    var d = /^\d{4}-\d{2}-\d{2}/.test(base) ? new Date(base.slice(0, 10) + "T00:00:00") : new Date();
+    if (isNaN(d.getTime())) { d = new Date(); }
+    d.setDate(d.getDate() + offset);
+    return { date: ymd(d), weekday: WD[d.getDay()] };
+  }
+
+  /* 序号与日期永远跟着位置走：删掉中间一天，后面的自动往前顶 */
+  function renumberDays() {
+    var days = S.plan.days || [];
+    var anchored = /^\d{4}-\d{2}-\d{2}/.test(((S.plan || {}).start_date || "").slice(0, 10));
+    days.forEach(function (d, i) {
+      d.index = i + 1;
+      if (anchored) {
+        var nd = dayDate(i);
+        d.date = nd.date;
+        d.weekday = nd.weekday;
+      } else if (d.date) {
+        var pd = new Date(d.date.slice(0, 10) + "T00:00:00");
+        if (!isNaN(pd.getTime())) { d.weekday = WD[pd.getDay()]; }
+      }
+    });
+    S.plan.days = days;
+    S.plan.days_count = days.length;
+  }
+
+  function dayPos(idx) {
+    return (S.plan.days || []).map(function (d) { return d.index; }).indexOf(+idx);
+  }
+
+  function addDay(afterIdx) {
+    if (!hasPlan()) { toast("先排一份行程"); return; }
+    var days = S.plan.days || [];
+    var pos = days.length;
+    if (afterIdx != null) {
+      var at = dayPos(afterIdx);
+      if (at >= 0) { pos = at + 1; }
+    }
+    var proto = days[pos - 1] || days[days.length - 1] || {};
+    edit(function () {
+      days.splice(pos, 0, {
+        index: 0, date: "", weekday: "", theme: "自由活动",
+        weather: proto.weather || "",
+        tmin: proto.tmin == null ? null : proto.tmin,
+        tmax: proto.tmax == null ? null : proto.tmax,
+        rain_prob: proto.rain_prob || 0,
+        hotel_coord: proto.hotel_coord || null,
+        transportation: proto.transportation || "公交",
+        attractions: [], meals: [], items: [], note: "", user_note: "",
+        description: "", transport_cost: 0
+      });
+      renumberDays();
+      S.collapsedDays = {};
+    });
+    toast("已加一天，点位可以拖过去");
+  }
+
+  function delDay(idx) {
+    if (!hasPlan()) { return; }
+    var days = S.plan.days || [];
+    if (days.length <= 1) { toast("至少留一天"); return; }
+    var pos = dayPos(idx);
+    if (pos < 0) { return; }
+    var n = (days[pos].attractions || []).length;
+    edit(function () {
+      days.splice(pos, 1);
+      renumberDays();
+      S.collapsedDays = {};
+      S.sel = null;
+    });
+    toast("已删除 D" + idx + (n ? "，连带 " + n + " 个点位" : ""));
+  }
+
+  function moveDay(from, to) {
+    if (!hasPlan()) { return; }
+    var days = S.plan.days || [];
+    var a = dayPos(from), b = dayPos(to);
+    if (a < 0 || b < 0 || a === b) { return; }
+    edit(function () {
+      var block = days.splice(a, 1)[0];
+      days.splice(b, 0, block);
+      renumberDays();
+      S.collapsedDays = {};
+      S.sel = null;
+    });
+    toast("天数顺序已调整");
+  }
+
+  /* ---------------- 每日备注 ---------------- */
+  function editNote(anchor, idx) {
+    var day = dayOf(idx);
+    if (!day || !anchor) { return; }
+    var ta = document.createElement("textarea");
+    ta.className = "day-note-edit";
+    ta.value = day.user_note || "";
+    ta.placeholder = "写一句自己的备注，比如「这天留给朋友聚会」";
+    anchor.replaceWith(ta);
+    ta.focus();
+    ta.setSelectionRange(ta.value.length, ta.value.length);
+    var done = false;
+
+    function commit(save) {
+      if (done) { return; }
+      done = true;
+      var v = ta.value.trim();
+      if (save && v !== (day.user_note || "")) {
+        edit(function () { day.user_note = v; });
+      } else {
+        renderDays();
+      }
+    }
+    ta.addEventListener("blur", function () { commit(true); });
+    ta.addEventListener("keydown", function (e) {
+      if (e.key === "Escape") { e.preventDefault(); done = true; renderDays(); return; }
+      if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); ta.blur(); }
+    });
+  }
+
+  /* ---------------- 多选批量 ---------------- */
+  function pickNames() {
+    return Object.keys(S.multi.pick).filter(function (k) { return k.charAt(0) === "p"; })
+      .map(function (k) { return k.slice(1); });
+  }
+
+  function pickSpots() {
+    var out = [];
+    Object.keys(S.multi.pick).forEach(function (k) {
+      if (k.charAt(0) !== "s") { return; }
+      var parts = k.slice(1).split(":");
+      var day = dayOf(parts[0]);
+      var i = +parts[1];
+      if (day && (day.attractions || [])[i]) {
+        out.push({ day: +parts[0], idx: i, name: day.attractions[i].name, a: day.attractions[i] });
+      }
+    });
+    return out;
+  }
+
+  function renderBulks() {
+    var poolOn = S.multi.on && S.multi.side === "pool";
+    var daysOn = S.multi.on && S.multi.side === "days";
+    var pb = $("pool-bulk"), db = $("days-bulk");
+    if (pb) {
+      pb.hidden = !poolOn;
+      if (poolOn) {
+        var names = pickNames();
+        pb.innerHTML = "<b>" + names.length + "</b><span>个已选</span><span class=\"grow\"></span>" +
+          '<button class="done" data-bulk="add"' + (names.length ? "" : " disabled") + ">加入…</button>" +
+          '<button data-bulk="remove"' + (names.length ? "" : " disabled") + ">移出行程</button>" +
+          '<button data-bulk="exit">退出</button>';
+      }
+    }
+    if (db) {
+      db.hidden = !daysOn;
+      if (daysOn) {
+        var spots = pickSpots();
+        db.innerHTML = "<b>" + spots.length + "</b><span>个已选</span><span class=\"grow\"></span>" +
+          '<button data-bulk="move"' + (spots.length ? "" : " disabled") + ">移到…</button>" +
+          '<button class="danger" data-bulk="del"' + (spots.length ? "" : " disabled") + ">删除</button>" +
+          '<button data-bulk="exit">退出</button>';
+      }
+    }
+  }
+
+  function resetMulti() {
+    S.multi = { on: false, side: null, pick: {} };
+    document.body.classList.remove("multi");
+    var dm = $("btn-day-mode"), pm = $("btn-pool-mode");
+    if (dm) { dm.classList.remove("on"); }
+    if (pm) { pm.classList.remove("on"); }
+    renderDays();
+    renderPool();
+    renderBulks();
+  }
+
+  function toggleMulti(side) {
+    if (S.multi.on && S.multi.side === side) {
+      S.multi = { on: false, side: null, pick: {} };
+    } else {
+      S.multi = { on: true, side: side, pick: {} };
+    }
+    document.body.classList.toggle("multi", S.multi.on);
+    $("btn-day-mode").classList.toggle("on", S.multi.on && S.multi.side === "days");
+    $("btn-pool-mode").classList.toggle("on", S.multi.on && S.multi.side === "pool");
+    if (S.multi.on) {
+      toast(side === "pool" ? "点地点多选，底部批量加入或移出" : "点点位多选，底部批量删除或移动");
+    }
+    renderDays();
+    renderPool();
+    renderBulks();
+  }
+
+  function togglePick(key) {
+    if (S.multi.pick[key]) { delete S.multi.pick[key]; } else { S.multi.pick[key] = 1; }
+    S.sel = null;
+    renderDays();
+    renderPool();
+    renderBulks();
+  }
+
+  function addManyToDay(names, dayIdx) {
+    var day = dayOf(dayIdx);
+    if (!day || !names.length) { return; }
+    var added = 0;
+    edit(function () {
+      names.forEach(function (name) {
+        var p = S.pool.filter(function (x) { return x.name === name; })[0];
+        if (!p) { return; }
+        if ((day.attractions || []).some(function (a) { return a.name === name; })) { return; }
+        day.attractions.push(poiToSpot(p, day));
+        added += 1;
+      });
+    });
+    toast(added ? "已加到 D" + dayIdx + "，正在重算时刻" : "这些地点本来就在 D" + dayIdx);
+  }
+
+  function removeManyFromPlan(names) {
+    if (!names.length) { return; }
+    var removed = 0;
+    edit(function () {
+      (S.plan.days || []).forEach(function (d) {
+        var keep = [];
+        (d.attractions || []).forEach(function (a) {
+          if (names.indexOf(a.name) >= 0) { removed += 1; return; }
+          keep.push(a);
+        });
+        d.attractions = keep;
+      });
+      S.sel = null;
+    });
+    toast(removed ? "已从行程移出 " + removed + " 个" : "这些地点本来就不在行程里");
+  }
+
+  function delManySpots(spots) {
+    if (!spots.length) { return; }
+    edit(function () {
+      var byDay = {};
+      spots.forEach(function (s) { (byDay[s.day] = byDay[s.day] || []).push(s.idx); });
+      Object.keys(byDay).forEach(function (k) {
+        var day = dayOf(k);
+        if (!day) { return; }
+        byDay[k].sort(function (a, b) { return b - a; }).forEach(function (i) {
+          day.attractions.splice(i, 1);
+        });
+      });
+      S.sel = null;
+    });
+    toast("已删除 " + spots.length + " 个点位");
+  }
+
+  function moveManySpots(spots, toDay) {
+    var dst = dayOf(toDay);
+    if (!dst || !spots.length) { return; }
+    edit(function () {
+      var byDay = {};
+      spots.forEach(function (s) {
+        if (s.day === +toDay) { return; }
+        (byDay[s.day] = byDay[s.day] || []).push(s.idx);
+      });
+      var moved = [];
+      Object.keys(byDay).forEach(function (k) {
+        var day = dayOf(k);
+        if (!day) { return; }
+        // 同一天里从后往前删，否则后面的下标会错位
+        byDay[k].sort(function (a, b) { return b - a; }).forEach(function (i) {
+          var item = day.attractions.splice(i, 1)[0];
+          if (item) { moved.push(item); }
+        });
+      });
+      moved.forEach(function (a) { dst.attractions.push(a); });
+      S.sel = null;
+    });
+    toast("已移到 D" + toDay);
+  }
+
+  /* 拖拽统一用 pointer 事件：比 HTML5 drag-and-drop 可靠（不会因为没设 dataTransfer 被静默取消），
+     也方便自动化测试。触屏不启用，靠 ⋯ 菜单兜底，避免和列表滚动抢手势。 */
   function initDrag() {
     var body = $("days-body");
     var plist = $("places-list");
 
-    function start(e, payload) {
-      S.drag = payload;
-      try {
-        e.dataTransfer.setData("text/zx", JSON.stringify(payload));
-        e.dataTransfer.effectAllowed = "move";
-      } catch (err) { /* 某些浏览器 */ }
+    function grab(e, kind, payload, el) {
+      if (e.pointerType === "touch") { return; }
+      if (e.button !== 0) { return; }
+      if (e.target.closest("button")) { return; }
+      S.press = { kind: kind, payload: payload, el: el, x: e.clientX, y: e.clientY, moved: false };
     }
 
-    body.addEventListener("dragstart", function (e) {
+    body.addEventListener("pointerdown", function (e) {
+      if (S.multi.on) { return; }
+      var head = e.target.closest(".day-h");
+      if (head) { grab(e, "day", { from: +head.dataset.dayhead }, head.closest(".day")); return; }
       var spot = e.target.closest(".spot");
-      if (!spot) { return; }
-      spot.classList.add("dragging");
-      start(e, { k: "spot", d: +spot.dataset.day, i: +spot.dataset.idx });
-    });
-    body.addEventListener("dragend", function () {
-      S.drag = null;
-      $$(".spot").forEach(function (s) { s.classList.remove("dragging"); });
-      $$(".items").forEach(function (l) { l.classList.remove("over"); });
-    });
-    body.addEventListener("dragover", function (e) {
-      var list = e.target.closest(".items");
-      if (!list || !S.drag) { return; }
-      e.preventDefault();
-      $$(".items").forEach(function (l) { l.classList.toggle("over", l === list); });
-    });
-    body.addEventListener("drop", function (e) {
-      var list = e.target.closest(".items");
-      if (!list || !S.drag) { return; }
-      e.preventDefault();
-      var payload = S.drag;
-      S.drag = null;
-      list.classList.remove("over");
-      var toDay = +list.dataset.drop;
-      var toIdx = dropIndex(list, e.clientY);
-      if (payload.k === "spot") { moveSpot(payload.d, payload.i, toDay, toIdx); }
-      else if (payload.k === "place") { addToDay(payload.name, toDay); }
+      if (spot) { grab(e, "spot", { d: +spot.dataset.day, i: +spot.dataset.idx }, spot); }
     });
 
-    plist.addEventListener("dragstart", function (e) {
+    plist.addEventListener("pointerdown", function (e) {
+      if (S.multi.on) { return; }
       var row = e.target.closest(".prow");
-      if (!row) { return; }
-      start(e, { k: "place", name: row.dataset.name });
+      if (row) { grab(e, "place", { name: row.dataset.name }, row); }
     });
+
+    function clearMarks() {
+      document.body.classList.remove("dragging-now");
+      $$(".spot, .day").forEach(function (el) { el.classList.remove("dragging", "drop-line"); });
+      $$(".items").forEach(function (l) { l.classList.remove("over"); });
+    }
+
+    document.addEventListener("pointermove", function (e) {
+      var p = S.press;
+      if (!p) { return; }
+      if (!p.moved) {
+        if (Math.abs(e.clientX - p.x) < 7 && Math.abs(e.clientY - p.y) < 7) { return; }
+        p.moved = true;
+        document.body.classList.add("dragging-now");
+        if (p.el) { p.el.classList.add("dragging"); }
+      }
+      e.preventDefault();
+      // 拖到列表上下边缘时自动滚动，不然看不到的目标天根本拖不过去
+      if (p.kind !== "place") {
+        var pb = $("days-body");
+        var rb = pb.getBoundingClientRect();
+        if (e.clientY < rb.top + 52) { pb.scrollTop -= 14; }
+        else if (e.clientY > rb.bottom - 52) { pb.scrollTop += 14; }
+      }
+      var under = document.elementFromPoint(e.clientX, e.clientY);
+      if (!under) { return; }
+      if (p.kind === "day") {
+        var t = under.closest(".day");
+        $$(".day").forEach(function (el) {
+          el.classList.toggle("drop-line", !!t && el === t && +el.dataset.day !== p.payload.from);
+        });
+      } else {
+        var list = under.closest(".items");
+        $$(".items").forEach(function (l) { l.classList.toggle("over", !!list && l === list); });
+      }
+    });
+
+    document.addEventListener("pointerup", function (e) {
+      var p = S.press;
+      S.press = null;
+      if (!p) { return; }
+      var moved = p.moved;
+      clearMarks();
+      if (!moved) { return; }
+      S.justDragged = true;
+      setTimeout(function () { S.justDragged = false; }, 90);
+      var under = document.elementFromPoint(e.clientX, e.clientY);
+      if (!under) { return; }
+
+      if (p.kind === "day") {
+        var t = under.closest(".day");
+        if (t && +t.dataset.day !== p.payload.from) { moveDay(p.payload.from, +t.dataset.day); }
+        return;
+      }
+      var list = under.closest(".items");
+      if (!list) { return; }
+      var toDay = +list.dataset.drop;
+      if (p.kind === "spot") { moveSpot(p.payload.d, p.payload.i, toDay, dropIndex(list, e.clientY)); }
+      else if (p.kind === "place") { addToDay(p.payload.name, toDay); }
+    });
+
+    document.addEventListener("pointercancel", function () { S.press = null; clearMarks(); });
   }
 
   function dropIndex(list, y) {
@@ -810,6 +1164,32 @@
         }
       }, true);
     }, 0);
+  }
+
+  function dayMenu(anchor, idx) {
+    var d = dayOf(idx);
+    if (!d) { return; }
+    var days = S.plan.days || [];
+    var pos = dayPos(idx);
+    var items = [
+      { label: "这天有 " + (d.attractions || []).length + " 个点" },
+      { label: "在后面加一天", act: "add" },
+      { label: "上移一天", act: "up" },
+      { label: "下移一天", act: "down" },
+      { label: "清空这天", act: "clear", danger: true },
+      { label: "删除这天", act: "del", danger: true }
+    ];
+    menu(anchor, items, function (i) {
+      var it = items[i];
+      if (it.act === "add") { addDay(idx); return; }
+      if (it.act === "up" && pos > 0) { moveDay(idx, days[pos - 1].index); return; }
+      if (it.act === "down" && pos < days.length - 1) { moveDay(idx, days[pos + 1].index); return; }
+      if (it.act === "clear") {
+        edit(function () { d.attractions = []; d.meals = []; S.sel = null; });
+        return;
+      }
+      if (it.act === "del") { delDay(idx); }
+    });
   }
 
   function spotMenu(anchor, dayIdx, idx) {
@@ -1349,7 +1729,7 @@
     S.tripId = t.id;
     S.plan = t.plan || {};
     S.plan.__tripId = t.id;
-    S.change = t.change ? { items: t.change, message: t.message, at: Date.now() } : null;
+    S.change = t.change ? { items: t.change, message: t.message, skipped: t.skipped || [], at: Date.now() } : null;
     S.lastSaved = String(t.saved_at || "").slice(11, 16) || hmNow();
     setSaveState("已保存 " + S.lastSaved);
     S.hist = S.hist.slice(-20);
@@ -1359,32 +1739,54 @@
     if (S.poolCity !== S.plan.destination || !S.pool.length) { loadPool(); }
   }
 
-  /* ---------------- 分隔条 / 折叠 / 移动端 ---------------- */
-  /* ---------------- 布局：可拖动 / 可收起 ---------------- */
-  function animateMapResize(ms) {
-    if (!S.map) { return; }
-    var end = performance.now() + (ms || 320);
-    (function tick() {
-      if (!S.map) { return; }
-      S.map.invalidateSize({ pan: false });
-      if (performance.now() < end) { requestAnimationFrame(tick); }
-    })();
-  }
-
-  /* 列宽直接写成 px，grid-template-columns 才能过渡；用 CSS 变量不会触发动画 */
+  /* ---------------- 布局：面板浮在地图上 ----------------
+     地图是铺满的背景层，宽度永远不随面板变化；收起只改面板自己的 width。
+     所以既不需要 invalidateSize，也不会重排瓦片——看不出任何位移。 */
   function applyLayout() {
-    var stage = $("stage");
     var l = S.lc ? 0 : Math.round(S.wLeft);
     var r = S.rc ? 0 : Math.round(S.wRight);
-    // 类名负责「淡出 / 让出指针事件」，内联列宽负责动画，两者缺一不可
-    stage.classList.toggle("lc", S.lc);
-    stage.classList.toggle("rc", S.rc);
-    stage.style.gridTemplateColumns = l + "px " + (l ? 8 : 0) + "px minmax(0, 1fr) " +
-      (r ? 8 : 0) + "px " + r + "px";
-    $("tab-left").hidden = !S.lc;
-    $("tab-right").hidden = !S.rc;
-    $("btn-collapse-left").textContent = S.lc ? "›" : "‹";
-    $("btn-collapse-right").textContent = S.rc ? "‹" : "›";
+    var pl = $("panel-days"), pr = $("panel-places");
+    pl.style.width = l + "px";
+    pr.style.width = r + "px";
+    pl.classList.toggle("collapsed", !!S.lc);
+    pr.classList.toggle("collapsed", !!S.rc);
+
+    // 打开时是一枚外露 28px 的「耳朵」；收起后退回距边 10px 变成方块
+    var tl = $("tab-left"), tr = $("tab-right");
+    tl.style.left = (S.lc ? 10 : l) + "px";
+    tr.style.right = (S.rc ? 10 : r) + "px";
+    tl.classList.toggle("stowed", !!S.lc);
+    tr.classList.toggle("stowed", !!S.rc);
+    tl.title = S.lc ? "展开行程栏" : "收起行程栏";
+    tr.title = S.rc ? "展开地点栏" : "收起地点栏";
+    tl.setAttribute("aria-expanded", S.lc ? "false" : "true");
+    tr.setAttribute("aria-expanded", S.rc ? "false" : "true");
+
+    placeDock();
+  }
+
+  /* 胶囊与图例跟着「地图可见区域」居中，而不是整个窗口 */
+  function mapSpan() {
+    var stageW = $("stage").clientWidth || window.innerWidth;
+    var left = S.lc ? 8 : 8 + Math.round(S.wLeft);
+    var right = S.rc ? 8 : 8 + Math.round(S.wRight);
+    return { w: stageW, left: left, right: right, room: Math.max(180, stageW - left - right) };
+  }
+
+  function placeDock() {
+    var dock = $("pill-dock");
+    var span = mapSpan();
+    var mid = span.left + span.room / 2;
+    var legend = $("map-legend");
+    if (legend) { legend.style.left = mid + "px"; }
+    if (!dock) { return; }
+    if (window.innerWidth <= 900) {
+      dock.style.left = "50%";
+      dock.style.width = "";
+      return;
+    }
+    dock.style.width = Math.min(560, span.room - 32) + "px";
+    dock.style.left = mid + "px";
   }
 
   function toggleCollapse(side) {
@@ -1394,7 +1796,6 @@
       localStorage.setItem("zx-rc", S.rc ? "1" : "0");
     } catch (e) { /* 隐私模式 */ }
     applyLayout();
-    animateMapResize(340);
   }
 
   function initSplitter() {
@@ -1424,7 +1825,6 @@
           w = Math.max(248, Math.min(w, side === "left" ? 560 : 520));
           if (side === "left") { S.wLeft = w; } else { S.wRight = w; }
           applyLayout();
-          if (S.map) { S.map.invalidateSize({ pan: false }); }
         }
         function up() {
           sp.removeEventListener("pointermove", move);
@@ -1434,7 +1834,6 @@
             localStorage.setItem("zx-w-" + side,
               String(Math.round(side === "left" ? S.wLeft : S.wRight)));
           } catch (err) { /* 忽略 */ }
-          animateMapResize(140);
         }
         sp.addEventListener("pointermove", move);
         sp.addEventListener("pointerup", up);
@@ -1453,7 +1852,6 @@
           S.wRight = Math.max(248, Math.min(520, S.wRight - delta));
         }
         applyLayout();
-        animateMapResize(160);
       });
 
       sp.addEventListener("dblclick", function () {
@@ -1463,12 +1861,9 @@
           localStorage.removeItem("zx-w-right");
         } catch (e) { /* 忽略 */ }
         applyLayout();
-        animateMapResize(340);
       });
     });
 
-    $("btn-collapse-left").addEventListener("click", function () { toggleCollapse("left"); });
-    $("btn-collapse-right").addEventListener("click", function () { toggleCollapse("right"); });
     $("tab-left").addEventListener("click", function () { toggleCollapse("left"); });
     $("tab-right").addEventListener("click", function () { toggleCollapse("right"); });
 
@@ -1479,7 +1874,6 @@
         stage.classList.remove("m-days", "m-map", "m-places");
         stage.classList.add("m-" + b.dataset.panel);
         S.mobile = b.dataset.panel;
-        if (S.map) { setTimeout(function () { S.map.invalidateSize(); }, 80); }
       });
     });
   }
@@ -1489,8 +1883,18 @@
     var body = $("days-body");
 
     body.addEventListener("click", function (e) {
+      // 拖完天头浏览器还会补一个 click，会把地图 focus 掉，这里吃掉
+      if (S.justDragged) { S.justDragged = false; return; }
+
+      var note = e.target.closest("[data-note]");
+      if (note) { editNote(note, +note.dataset.note); return; }
+
+      var addDayBtn = e.target.closest("[data-addday]");
+      if (addDayBtn) { addDay(+addDayBtn.dataset.addday); return; }
+
       var more = e.target.closest("[data-more]");
       if (more) {
+        if (S.multi.on && S.multi.side === "days") { return; }
         var p = more.dataset.more.split(":");
         spotMenu(more, +p[0], +p[1]);
         return;
@@ -1504,20 +1908,18 @@
         tog.closest(".day").classList.toggle("collapsed", !!S.collapsedDays[ti]);
         return;
       }
+      var dayMore = e.target.closest("[data-daymenu]");
+      if (dayMore) { dayMenu(dayMore, +dayMore.dataset.daymenu); return; }
       var head = e.target.closest("[data-dayhead]");
       if (head) { fitDay(+head.dataset.dayhead); return; }
-      var dayMore = e.target.closest("[data-daymenu]");
-      if (dayMore) {
-        var d = dayOf(dayMore.dataset.daymenu);
-        menu(dayMore, [{ label: "这天有 " + (d.attractions || []).length + " 个点" }, { label: "清空这天", danger: true }], function (i) {
-          if (i === 1) {
-            edit(function () { d.attractions = []; S.sel = null; });
-          }
-        });
-        return;
-      }
       var spot = e.target.closest(".spot");
-      if (spot) { select(+spot.dataset.day, +spot.dataset.idx, true); }
+      if (spot) {
+        if (S.multi.on && S.multi.side === "days") {
+          togglePick("s" + spot.dataset.day + ":" + spot.dataset.idx);
+          return;
+        }
+        select(+spot.dataset.day, +spot.dataset.idx, true);
+      }
     });
 
     body.addEventListener("keydown", function (e) {
@@ -1534,6 +1936,11 @@
     });
 
     $("places-list").addEventListener("click", function (e) {
+      var row = e.target.closest(".prow");
+      if (S.multi.on && S.multi.side === "pool") {
+        if (row) { togglePick("p" + row.dataset.name); }
+        return;
+      }
       var more = e.target.closest("[data-pmore]");
       if (more) { placeMenu(more, more.dataset.pmore); return; }
       var plus = e.target.closest("[data-plus]");
@@ -1542,7 +1949,6 @@
         dayPicker(plus, function (day) { addToDay(plus.dataset.plus, day); });
         return;
       }
-      var row = e.target.closest(".prow");
       if (row) {
         var name = row.dataset.name;
         var p = S.pool.filter(function (x) { return x.name === name; })[0];
@@ -1613,6 +2019,39 @@
     });
 
     $("btn-add-place").addEventListener("click", function () { openAddPlace(); });
+    $("btn-day-mode").addEventListener("click", function () { toggleMulti("days"); });
+    $("btn-pool-mode").addEventListener("click", function () { toggleMulti("pool"); });
+
+    $("days-bulk").addEventListener("click", function (e) {
+      var b = e.target.closest("[data-bulk]");
+      if (!b) { return; }
+      if (b.dataset.bulk === "exit") { toggleMulti("days"); return; }
+      var spots = pickSpots();
+      if (!spots.length) { return; }
+      if (b.dataset.bulk === "del") {
+        delManySpots(spots);
+        resetMulti();
+        return;
+      }
+      dayPicker(b, function (day) {
+        moveManySpots(spots, day);
+        resetMulti();
+      });
+    });
+
+    $("pool-bulk").addEventListener("click", function (e) {
+      var b = e.target.closest("[data-bulk]");
+      if (!b) { return; }
+      if (b.dataset.bulk === "exit") { toggleMulti("pool"); return; }
+      var names = pickNames();
+      if (!names.length) { return; }
+      if (b.dataset.bulk === "add") {
+        dayPicker(b, function (day) { addManyToDay(names, day); resetMulti(); });
+        return;
+      }
+      removeManyFromPlan(names);
+      resetMulti();
+    });
 
     $("btn-more").addEventListener("click", function (e) {
       menu(e.currentTarget, [

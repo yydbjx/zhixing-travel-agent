@@ -136,8 +136,10 @@ def main():
     code, html, _ = anon.req("/", raw=True)
     check("FR-20", "首页可访问且含登录表单", code == 200 and b"auth-form" in html)
     check("FR-20", "首页 HTML 正常返回", code == 200 and b"<html" in html.lower())
-    panels = (b'id="panel-days"', b'id="panel-map"', b'id="panel-places"', b'id="pill"')
-    check("AC-91", "工作台：首页是三面板 + 底部胶囊",
+    # 地图现在是铺满的背景层，面板浮在上面；面板 id 与胶囊容器都留着
+    panels = (b'id="panel-days"', b'id="panel-places"', b'id="map"',
+              b'id="pill-dock"', b'class="panel-tab left"', b'class="panel-tab right"')
+    check("AC-91", "工作台：地图铺满 + 双侧浮层面板 + 底部胶囊",
           code == 200 and all(k in html for k in panels),
           [k.decode() for k in panels if k not in html])
 
@@ -554,6 +556,41 @@ def main():
                               ("AC-75", "重算：diff 文案非空且带数字"),
                               ("AC-76", "重算：预算四项求和一致")):
                 skip(cid, desc, "第一天已经没有点位可移动")
+
+        # AC-92 天数增删：住宿必须按「晚数 = 天数 - 1」重算，不能沿用旧值
+        _, tr0, _ = A.req("/api/trips", "POST", {"plan": copy.deepcopy(base), "title": "天数控"})
+        tid2 = (tr0 or {}).get("id")
+        price0 = int((base.get("hotel") or {}).get("price_per_night") or 0)
+        if tid2 and base.get("days") and price0:
+            grown = copy.deepcopy(base)
+            extra = copy.deepcopy(grown["days"][-1])
+            extra["attractions"] = []
+            extra["meals"] = []
+            grown["days"].append(extra)
+            code, gr, _ = A.req("/api/trips/%s" % tid2, "PATCH", {"plan": grown})
+            gp = gr.get("plan") or {}
+            n = len(gp.get("days") or [])
+            gs = gp.get("summary") or {}
+            check("AC-92", "天数：加一天后天数与住宿按晚数重算",
+                  code == 200 and gp.get("days_count") == n
+                  and gs.get("hotel_cost") == price0 * max(0, n - 1),
+                  "days=%s hotel=%s 期望=%s" % (gp.get("days_count"), gs.get("hotel_cost"),
+                                              price0 * max(0, n - 1)))
+            msg2 = (gr.get("diff") or {}).get("message") or ""
+            check("AC-92", "天数：diff 文案写出天数变化", "天数" in msg2, msg2)
+
+            trimmed = copy.deepcopy(grown)
+            trimmed["days"].pop()
+            code, dr, _ = A.req("/api/trips/%s" % tid2, "PATCH", {"plan": trimmed})
+            dp = dr.get("plan") or {}
+            ds = dp.get("summary") or {}
+            check("AC-92", "天数：删一天后住宿回到原值",
+                  code == 200 and dp.get("days_count") == len(base.get("days") or [])
+                  and ds.get("hotel_cost") == price0 * max(0, len(base.get("days") or []) - 1),
+                  "days=%s hotel=%s" % (dp.get("days_count"), ds.get("hotel_cost")))
+            A.req("/api/trips/%s" % tid2, "DELETE")
+        else:
+            skip("AC-92", "天数增删后按晚数重算住宿", "这份行程没有酒店单价")
 
         # AC-77 ~ AC-80B 七条规则里抽五条各命中一次
         def health_case(code_key, mutate):

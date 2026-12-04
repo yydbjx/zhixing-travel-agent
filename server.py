@@ -582,8 +582,10 @@ class Handler(BaseHTTPRequestHandler):
                       "counts": {"added": 0, "removed": 0, "moved": 0, "retimed": 0}}
             tid = db.create_trip(user["id"], None, fresh, session_id)
             created = True
+        diff = fresh.get("diff") or {}
         return {"id": tid, "plan": fresh, "change": change, "created": created,
-                "message": None if created else (fresh.get("diff") or {}).get("message"),
+                "message": None if created else diff.get("message"),
+                "skipped": [] if created else (diff.get("skipped") or []),
                 "saved_at": db.now()}
 
     def _trip_route(self, method, path, user):

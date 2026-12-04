@@ -56,32 +56,35 @@
   </header>
 
   <div class="stage" id="stage">
+    <div class="map" id="map"></div>
+    <div class="map-legend" id="map-legend"></div>
+
+    <button class="panel-tab left" id="tab-left" title="收起行程栏" aria-label="收起行程栏" aria-expanded="true">
+      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7"></path></svg>
+    </button>
+
     <aside class="panel panel-left" id="panel-days">
+      <div class="splitter" data-split="left" role="separator" aria-orientation="vertical" tabindex="0" title="拖动调整宽度，双击复位"><span class="grip"></span></div>
       <div class="phead">
         <div class="phead-title"><b>行程</b><span id="days-meta"></span></div>
         <div class="phead-acts">
-          <button class="ph-icon" id="btn-collapse-left" title="收起左栏">‹</button>
+          <button class="ph-icon" id="btn-day-mode" title="批量选择点位" aria-label="批量选择">
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7l2 2 3-3M4 15l2 2 3-3"></path><path d="M12 8h8M12 16h8"></path></svg>
+          </button>
         </div>
       </div>
       <div class="change-bar" id="change-bar" hidden></div>
       <div class="pbody" id="days-body"></div>
+      <div class="bulkbar" id="days-bulk" hidden></div>
       <div class="pfoot" id="cost-bar"></div>
     </aside>
 
-    <div class="splitter" data-split="left" role="separator" aria-orientation="vertical" tabindex="0" title="拖动调整宽度，双击复位">
-      <span class="grip"></span>
-    </div>
-
-    <section class="panel panel-center" id="panel-map">
-      <div class="map" id="map"></div>
-      <div class="map-legend" id="map-legend"></div>
-    </section>
-
-    <div class="splitter" data-split="right" role="separator" aria-orientation="vertical" tabindex="0" title="拖动调整宽度，双击复位">
-      <span class="grip"></span>
-    </div>
+    <button class="panel-tab right" id="tab-right" title="收起地点栏" aria-label="收起地点栏" aria-expanded="true">
+      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M9 5l7 7-7 7"></path></svg>
+    </button>
 
     <aside class="panel panel-right" id="panel-places">
+      <div class="splitter" data-split="right" role="separator" aria-orientation="vertical" tabindex="0" title="拖动调整宽度，双击复位"><span class="grip"></span></div>
       <div class="places-head">
         <button class="add-place" id="btn-add-place">
           <span>＋</span> 添加地点 / 活动
@@ -91,6 +94,9 @@
             <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"></circle><path d="M20 20l-3.5-3.5"></path></svg>
             <input id="place-q" type="text" placeholder="搜索" autocomplete="off">
           </label>
+          <button class="ph-icon" id="btn-pool-mode" title="多选批量操作" aria-label="多选">
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7l2 2 3-3M4 15l2 2 3-3"></path><path d="M12 8h8M12 16h8"></path></svg>
+          </button>
         </div>
         <div class="filterrow">
           <button class="chip" id="f-show">全部 <i id="f-show-n"></i><span class="caret">⌄</span></button>
@@ -100,7 +106,6 @@
           <button class="ph-icon" id="f-rate" title="评分下限" aria-label="评分下限">
             <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M12 4.5l2.3 4.7 5.2.7-3.8 3.7.9 5.2-4.6-2.4-4.6 2.4.9-5.2L4.5 9.9l5.2-.7z"></path></svg>
           </button>
-          <button class="ph-icon" id="btn-collapse-right" title="收起右栏" aria-label="收起右栏">›</button>
           <button class="ph-icon" id="f-sort" title="排序" aria-label="排序">
             <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M8 5v14M5 8l3-3 3 3M16 19V5M13 16l3 3 3-3"></path></svg>
           </button>
@@ -111,10 +116,8 @@
         <button data-tab="food">美食 <i id="n-food">0</i></button>
       </div>
       <div class="plist" id="places-list"></div>
+      <div class="bulkbar" id="pool-bulk" hidden></div>
     </aside>
-
-    <button class="edge-tab tab-left" id="tab-left" hidden>行程</button>
-    <button class="edge-tab tab-right" id="tab-right" hidden>地点</button>
   </div>
 
   <div class="empty-stage" id="empty-stage" hidden>
@@ -136,7 +139,7 @@
     <button data-panel="places">地点</button>
   </div>
 
-  <div class="pill-dock">
+  <div class="pill-dock" id="pill-dock">
     <div class="thread" id="thread" hidden>
       <div class="thread-head">
         <span>与智行的对话</span>

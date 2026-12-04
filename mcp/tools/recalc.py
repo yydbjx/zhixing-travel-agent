@@ -113,8 +113,11 @@ def _message(before_counts, after_counts, delta, skipped, after=None):
     if delta["total_cost"]:
         parts.append("总花费%s %d 元" % ("多" if delta["total_cost"] > 0 else "少",
                                        abs(delta["total_cost"])))
-    if skipped and not any("点位" in p for p in parts):
-        parts.append("D%s 的「%s」%s" % (skipped[0]["day"], skipped[0]["name"], skipped[0]["reason"]))
+    if skipped:
+        # 批量加点时最容易出现「加了 3 个只留下 1 个」，必须说清是哪一个、为什么
+        shown = "、".join("「%s」%s" % (x["name"], x["reason"]) for x in skipped[:2])
+        more = "，另有 %d 个同样没排上" % (len(skipped) - 2) if len(skipped) > 2 else ""
+        parts.append("D%s 没排上：%s%s" % (skipped[0]["day"], shown, more))
     if parts:
         return "，".join(parts)
     # 改了顺序但各项数字恰好没变时，也要把现状报出来，不能只回一句「已更新」
@@ -136,9 +139,14 @@ def diff_of(before_plan, after_plan, skipped=None):
     before, after = _snapshot(before_plan), _snapshot(after_plan)
     delta = {k: after[k] - before[k] for k in ("spots", "transit_min", "total_cost")}
     skipped = skipped or []
+    msg = _message(_counts(before_plan), _counts(after_plan), delta, skipped, after)
+    bd = len((before_plan or {}).get("days") or [])
+    ad = len((after_plan or {}).get("days") or [])
+    if bd != ad:
+        msg = "天数 %d→%d，%s" % (bd, ad, msg) if msg else "天数 %d→%d" % (bd, ad)
     return {
         "before": before, "after": after, "delta": delta, "skipped": skipped,
-        "message": _message(_counts(before_plan), _counts(after_plan), delta, skipped, after),
+        "message": msg,
     }
 
 
@@ -271,9 +279,13 @@ def recompute(plan, home=None, transport=None):
     ticket = sum(int(a.get("ticket_price") or 0) for d in days for a in d.get("attractions") or [])
     food = sum(int(m.get("cost") or 0) for d in days for m in d.get("meals") or [])
     transport_cost = sum(int(d.get("transport_cost") or 0) for d in days)
-    hotel_cost = int(summary.get("hotel_cost") or 0)
+
+    # 天数以实际天数为准：加一天/删一天之后住宿晚数要跟着变，不能沿用旧值
+    days_count = max(1, len(days))
+    new["days_count"] = days_count
+    price = int((new.get("hotel") or {}).get("price_per_night") or 0)
+    hotel_cost = price * max(0, days_count - 1) if price else int(summary.get("hotel_cost") or 0)
     total = ticket + food + hotel_cost + transport_cost
-    days_count = int(new.get("days_count") or len(days) or 1)
 
     summary.update({
         "ticket_cost": ticket, "food_cost": food, "hotel_cost": hotel_cost,

@@ -95,43 +95,56 @@ b { font-weight: 600; }
 .tb-btn.accent { background: var(--accent-soft); border-color: var(--line); color: var(--accent-2); }
 .save-state { font-size: 11.5px; color: var(--muted); margin-right: 4px; white-space: nowrap; }
 
-/* ---------- 三栏 ---------- */
-.stage {
-  position: relative;
-  flex: 1; min-height: 0; display: grid; padding: 8px;
-  grid-template-columns: 344px 8px minmax(0, 1fr) 8px 320px;
-  transition: grid-template-columns .26s cubic-bezier(.22, .61, .36, 1);
-}
-body.resizing .stage { transition: none; }
-.panel { min-width: 0; min-height: 0; display: flex; flex-direction: column; isolation: isolate;
-  background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden;
-  transition: opacity .16s ease .08s, border-color .2s ease; }
-.stage.lc .panel-left, .stage.rc .panel-right {
-  opacity: 0; pointer-events: none; border-color: transparent;
-  transition: opacity .09s ease; }
-.stage.lc .splitter[data-split="left"], .stage.rc .splitter[data-split="right"] { opacity: 0; pointer-events: none; }
+/* ---------- 三栏：面板浮在地图上 ----------
+   地图铺满整个 stage，尺寸永远不变；左右面板是叠在上面的浮层，
+   收起只是把面板自己的宽度收到 0。地图既不 resize 也不重新 fitBounds，
+   所以展开/收起时看不出「移动」——TREK 用的也是这个结构。 */
+.stage { position: relative; flex: 1; min-height: 0; overflow: hidden; }
 
-.splitter { position: relative; cursor: col-resize; display: grid; place-items: center;
-  transition: opacity .2s ease; touch-action: none; }
-.splitter::before { content: ""; position: absolute; top: 0; bottom: 0; width: 1px; background: var(--line-soft); }
-.splitter .grip { width: 4px; height: 26px; border-radius: 999px; background: var(--line);
-  transition: background .15s, height .15s; }
-.splitter:hover .grip, body.resizing .grip { background: var(--accent); height: 40px; }
-.splitter:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: 6px; }
+.panel {
+  position: absolute; top: 8px; bottom: 8px; z-index: 20;
+  display: flex; flex-direction: column; min-width: 0;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 16px;
+  overflow: hidden; box-shadow: 0 14px 38px var(--shadow);
+  transition: width .26s cubic-bezier(.22, .61, .36, 1), opacity .18s ease, box-shadow .26s ease;
+}
+.panel-left { left: 8px; width: 344px; }
+.panel-right { right: 8px; width: 320px; }
+body.resizing .panel { transition: none; }
+.panel.collapsed { opacity: 0; box-shadow: none; pointer-events: none; }
+
+/* ---------- 边缘的收起/展开按钮（对齐 TREK 的 PanelTab） ----------
+   打开时是一枚贴在面板内边缘的「耳朵」：压进面板 8px、外露 28px，只圆外侧；
+   收起后变成实心强调色方块，退到距边 10px 处，提示「点我拉回来」。 */
+.panel-tab {
+  position: absolute; top: 14px; z-index: 15; width: 36px; height: 36px; padding: 0;
+  display: grid; place-items: center; cursor: pointer;
+  background: var(--panel); border: 1px solid var(--line); color: var(--text-2);
+  transition: left .26s cubic-bezier(.22, .61, .36, 1), right .26s cubic-bezier(.22, .61, .36, 1),
+              background .16s ease, color .16s ease, border-radius .16s ease, box-shadow .16s ease;
+}
+.panel-tab.left { border-radius: 0 10px 10px 0; border-left-color: transparent; }
+.panel-tab.right { border-radius: 10px 0 0 10px; border-right-color: transparent; }
+.panel-tab:hover { color: var(--text); }
+.panel-tab svg { transition: transform .24s ease; }
+.panel-tab.stowed {
+  background: var(--accent); color: #251605; border-color: var(--accent);
+  border-radius: 10px; box-shadow: 0 8px 22px var(--shadow);
+}
+.panel-tab.stowed:hover { color: #251605; }
+.panel-tab.stowed svg { transform: rotate(180deg); }
+html[data-theme="dark"] .panel-tab.stowed, html[data-theme="dark"] .panel-tab.stowed:hover { color: #201509; }
+
+/* ---------- 分隔条：贴在面板内边缘 ---------- */
+.splitter { position: absolute; top: 0; bottom: 0; width: 10px; z-index: 3;
+  cursor: col-resize; display: grid; place-items: center; touch-action: none; }
+.panel-left .splitter { right: 0; }
+.panel-right .splitter { left: 0; }
+.splitter .grip { width: 3px; height: 44px; border-radius: 999px; background: var(--line-soft); opacity: .8;
+  transition: background .15s ease, opacity .15s ease; }
+.splitter:hover .grip, body.resizing .grip { background: var(--accent); opacity: 1; }
+.splitter:focus-visible { outline: 2px solid var(--accent); outline-offset: -3px; border-radius: 8px; }
 body.resizing { cursor: col-resize; user-select: none; }
-
-/* 收起后浮在边缘的小标签，点一下展开 */
-.edge-tab {
-  position: absolute; top: 50%; transform: translateY(-50%); z-index: 30;
-  writing-mode: vertical-rl; text-orientation: mixed; letter-spacing: 3px;
-  padding: 13px 5px; border-radius: 999px; border: 1px solid var(--line);
-  background: var(--panel); color: var(--text-2); font-size: 11.5px;
-  box-shadow: 0 6px 18px var(--shadow); animation: fadeIn .18s ease both;
-}
-.edge-tab:hover { color: var(--accent); border-color: var(--accent); }
-.edge-tab { color: var(--accent-2); font-weight: 600; }
-.tab-left { left: 10px; }
-.tab-right { right: 10px; }
 
 /* ---------- 面板头 ---------- */
 .phead { flex: none; display: flex; align-items: center; gap: 8px; padding: 10px 12px;
@@ -177,7 +190,7 @@ body.resizing { cursor: col-resize; user-select: none; }
   cursor: grab; position: relative; }
 .spot:hover { border-color: var(--line); background: var(--panel); }
 .spot.sel { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
-.spot.dragging { opacity: .45; }
+.spot.dragging { opacity: .45; pointer-events: none; }
 .spot.chg { border-left: 3px solid var(--accent); padding-left: 7px; }
 .spot .tm { font-variant-numeric: tabular-nums; color: var(--accent-2); font-size: 11.5px; padding-top: 1px; }
 .spot .nm { font-size: 12.5px; font-weight: 600; color: var(--text); line-height: 1.35;
@@ -210,13 +223,16 @@ body.resizing { cursor: col-resize; user-select: none; }
 .cost-bar i { display: block; height: 100%; background: var(--accent); border-radius: 999px; }
 .cost-parts { margin-top: 6px; font-size: 11px; color: var(--muted); display: flex; gap: 10px; flex-wrap: wrap; }
 
-/* ---------- 中栏：地图 ---------- */
-.panel-center { position: relative; }
-.map { position: absolute; inset: 0; background: var(--panel-2); }
-.map-legend { position: absolute; left: 12px; bottom: 12px; z-index: 500; display: flex; gap: 8px;
-  background: rgba(255, 253, 250, .9); border: 1px solid var(--line); border-radius: 9px;
-  padding: 5px 9px; font-size: 11px; color: var(--text-2); }
-html[data-theme="dark"] .map-legend { background: rgba(18, 27, 45, .9); }
+/* ---------- 地图：铺满、永不变尺寸 ---------- */
+.map { position: absolute; inset: 0; z-index: 0; background: var(--panel-2); }
+.map-legend {
+  position: absolute; left: 50%; transform: translateX(-50%); top: 46px; z-index: 400;
+  display: flex; gap: 8px; padding: 5px 9px; border-radius: 9px; pointer-events: none;
+  background: rgba(255, 253, 250, .92); border: 1px solid var(--line);
+  font-size: 11px; color: var(--text-2); white-space: nowrap;
+}
+html[data-theme="dark"] .map-legend { background: rgba(18, 27, 45, .92); }
+.map-legend:empty { display: none; }
 .map-legend i { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 4px; }
 .pin { display: grid; place-items: center; width: 24px; height: 24px; border-radius: 50%;
   background: var(--c, #c9762b); color: #fff; font-size: 11px; font-weight: 600;
@@ -277,7 +293,7 @@ html[data-theme="dark"] .map-legend { background: rgba(18, 27, 45, .9); }
 .list-hint { padding: 18px 10px; text-align: center; color: var(--muted); font-size: 12px; line-height: 1.7; }
 
 /* ---------- 空态 ---------- */
-.empty-stage { position: absolute; inset: 52px 0 0; display: grid; place-items: center; z-index: 5;
+.empty-stage { position: absolute; inset: 52px 0 0; display: grid; place-items: center; z-index: 40;
   background: linear-gradient(180deg, rgba(251, 246, 239, .86), rgba(251, 246, 239, .96)); }
 html[data-theme="dark"] .empty-stage { background: linear-gradient(180deg, rgba(11, 18, 32, .86), rgba(11, 18, 32, .96)); }
 .empty-card { max-width: 520px; padding: 0 24px 60px; text-align: left; }
@@ -291,7 +307,8 @@ html[data-theme="dark"] .empty-stage { background: linear-gradient(180deg, rgba(
 
 /* ---------- 胶囊 ---------- */
 .pill-dock { position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%);
-  width: min(640px, calc(100vw - 32px)); z-index: 800; display: flex; flex-direction: column; align-items: center; }
+  width: min(560px, calc(100vw - 32px)); z-index: 800;
+  transition: left .26s cubic-bezier(.22, .61, .36, 1), width .26s cubic-bezier(.22, .61, .36, 1); display: flex; flex-direction: column; align-items: center; }
 .pill { width: 100%; display: flex; align-items: flex-end; gap: 6px; padding: 6px;
   background: var(--panel); border: 1px solid var(--line); border-radius: 999px;
   box-shadow: 0 14px 40px var(--shadow); }
@@ -495,11 +512,16 @@ html[data-theme="dark"] .cmp-col:hover .cmp-use { color: #201509; }
 .day-more, .ws-more, .ph-icon { transition: color .14s ease, background .14s ease, border-color .14s ease; }
 
 @media (max-width: 900px) {
-  .edge-tab { display: none; }
-  /* 窄屏靠标签页切面板，桌面端的收起状态不能把面板一起藏掉 */
-  .stage.lc .panel-left, .stage.rc .panel-right {
-    opacity: 1; pointer-events: auto; border-color: var(--line);
-  }
+  .panel-tab { display: none; }
+  /* 窄屏靠标签页切面板：面板铺满，桌面的收起状态一律失效；
+     底部让出胶囊 + 标签栏，否则底部预算条会被压住 */
+  .panel { top: 6px; bottom: 140px; left: 6px; right: 6px; width: auto !important; opacity: 1 !important; }
+  .panel.collapsed { opacity: 1; pointer-events: auto; box-shadow: 0 14px 38px var(--shadow); }
+  .splitter { display: none; }
+  /* 地图被面板整片盖住时图例只会穿帮，切到「地图」标签才显示 */
+  .map-legend { display: none; }
+  .stage.m-map .map-legend:not(:empty) { display: flex; }
+  .pbody, .plist { padding-bottom: 14px; }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -532,3 +554,57 @@ html[data-theme="dark"] .cmp-col:hover .cmp-use { color: #201509; }
   background: var(--panel); color: var(--muted); font-size: 11px; transition: all .14s ease; }
 .tmode:hover { color: var(--text); border-color: var(--accent); }
 .tmode.on { background: var(--accent-soft); border-color: var(--accent); color: var(--accent-2); font-weight: 600; }
+
+/* ---------- 多选批量操作 ---------- */
+.bulkbar {
+  flex: none; display: flex; align-items: center; gap: 6px; padding: 8px 10px;
+  background: var(--accent-soft); border-top: 1px solid var(--line); font-size: 12px;
+}
+.bulkbar b { color: var(--accent-2); font-size: 12px; }
+.bulkbar .grow { flex: 1; }
+.bulkbar button {
+  padding: 5px 10px; border-radius: 8px; border: 1px solid var(--line);
+  background: var(--panel); color: var(--text-2); font-size: 11.5px; white-space: nowrap;
+}
+.bulkbar button:hover { border-color: var(--accent); color: var(--accent-2); }
+.bulkbar button.danger { color: var(--warn); }
+.bulkbar button.done { background: var(--accent); border-color: var(--accent); color: #251605; font-weight: 600; }
+html[data-theme="dark"] .bulkbar button.done { color: #201509; }
+
+.tick {
+  position: absolute; left: 6px; top: 50%; transform: translateY(-50%);
+  width: 15px; height: 15px; border-radius: 4px; border: 1.5px solid var(--line);
+  background: var(--panel); display: grid; place-items: center; font-size: 11px;
+  color: transparent; transition: all .12s ease;
+}
+.tick.on { background: var(--accent); border-color: var(--accent); color: #251605; }
+html[data-theme="dark"] .tick.on { color: #201509; }
+.prow.picking, .spot.picking { padding-left: 26px; position: relative; cursor: pointer; }
+.prow.picked, .spot.picked { border-color: var(--accent); background: var(--accent-soft); }
+body.multi .prow .acts, body.multi .spot .more { display: none; }
+.ph-icon.on { background: var(--accent-soft); border-color: var(--accent); color: var(--accent-2); }
+
+/* ---------- 天数：拖拽重排 / 加一天 / 备注 ---------- */
+.day-h { cursor: grab; }
+body.dragging-now { user-select: none; cursor: grabbing; }
+body.dragging-now .day-h, body.dragging-now .spot, body.dragging-now .prow { cursor: grabbing; }
+.day.dragging { opacity: .4; pointer-events: none; }
+.day.drop-line { box-shadow: 0 -2px 0 0 var(--accent); }
+.day-h { user-select: none; }
+.day-add {
+  width: 100%; margin-top: 2px; padding: 7px; border-radius: 9px;
+  border: 1px dashed var(--line); background: none; color: var(--muted); font-size: 11.5px;
+}
+.day-add:hover { color: var(--accent); border-color: var(--accent); }
+.day-note {
+  display: block; width: 100%; text-align: left; margin: 0 0 7px; padding: 5px 8px;
+  border-radius: 8px; border: 1px dashed transparent; background: none;
+  color: var(--muted); font-size: 11.5px; line-height: 1.6; white-space: pre-wrap;
+}
+.day-note:hover { border-color: var(--line); color: var(--text-2); }
+.day-note.has { color: var(--text-2); border-color: var(--line-soft); background: var(--panel); }
+.day-note-edit {
+  width: 100%; margin: 0 0 7px; padding: 6px 8px; border-radius: 8px;
+  border: 1px solid var(--accent); background: var(--panel); color: var(--text);
+  font-size: 11.5px; line-height: 1.6; resize: vertical; min-height: 34px;
+}
