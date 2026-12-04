@@ -55,16 +55,53 @@ def _prefix():
     return [found]
 
 
+_SESSION_FLAG = None
+
+
+def _session_flag():
+    """Pi 0.74 起把 --session-id 换成了 --session（path|id）。
+
+    这里问一次 `pi --help` 再决定，装的是老版本也能跑；
+    写死任一边，换台机器就会「进程刚起就退出」。
+    """
+    global _SESSION_FLAG
+    if _SESSION_FLAG:
+        return _SESSION_FLAG
+    flag = "--session"
+    try:
+        out = subprocess.run(_prefix() + ["--help"], capture_output=True, text=True, timeout=8)
+        text = (out.stdout or "") + (out.stderr or "")
+        if "--session-id" in text:
+            flag = "--session-id"
+    except Exception:  # noqa: BLE001 探测失败就按新版本处理
+        pass
+    _SESSION_FLAG = flag
+    return flag
+
+
 def _args(session_key):
     """session_key 必须是 Pi 认的字符集（字母数字 . _ -），调用方传 s<id>。
 
-    用 --session-id 而不是 --no-session：Pi 会把会话落盘并在下次自动恢复，
+    用会话而不是 --no-session：Pi 会把会话落盘并在下次自动恢复，
     多轮上下文（「那第二天呢」）就由它自己维护，我们不用把历史拼进 prompt。
     """
+    session_dir = os.path.join(config.DATA_DIR, "pi-sessions")
+    try:
+        os.makedirs(session_dir, exist_ok=True)
+    except OSError:
+        pass
+    flag = _session_flag()
+    if flag == "--session-id":
+        # 老版本：按 id 绑定，Pi 自己管文件
+        session_args = [flag, session_key]
+    else:
+        # 0.74+：--session 接受 path|id，但纯 id 不存在会直接退出。
+        # 给一个固定文件路径，进程重启、被回收后还能接回同一段上下文。
+        session_args = [flag, os.path.join(session_dir, session_key + ".jsonl")]
     args = _prefix() + [
         "--mode", "rpc",
-        "--session-id", session_key,
-        "--session-dir", os.path.join(config.DATA_DIR, "pi-sessions"),
+    ] + session_args + [
+        "--session-dir", session_dir,
         "--no-builtin-tools",
     ]
     # 参赛模式会通过 config.PI_SYSTEM_PROMPT 换成自己的提示词文件

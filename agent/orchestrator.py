@@ -13,7 +13,7 @@ import os
 import time
 
 import config
-from . import checker, fallback, guide, memory, pi_bridge
+from . import checker, fallback, guide, local_agent, memory, pi_bridge
 from . import attachments as attach_mod
 
 # 降级时附在回复末尾的说明。不用小字糊弄过去——用户必须知道这不是智能体在思考。
@@ -21,6 +21,10 @@ _NOTE = ("\n\n---\n> 当前为**降级模式**：由本地规则编排 + 真实�
          "配好模型凭据后会切回。")
 
 # 模型凭据类硬错误（401/403）冷却一段时间，别让每轮对话都白等一次失败
+# Pi 0.74 起不再内置 MCP，模型拿不到工具；默认改走自己的工具循环，
+# 想回到 Pi 设 AGENT_ENGINE=pi 即可（前提是那版 Pi 还支持 MCP）。
+_USE_LOCAL = os.environ.get("AGENT_ENGINE", "local").strip().lower() != "pi"
+
 _MODEL_DOWN_UNTIL = 0.0
 _MODEL_DOWN_TTL = 120.0
 _HARD_ERROR = ("401", "403", "unauthorized", "invalid api key", "forbidden", "not allowed")
@@ -62,6 +66,9 @@ class Agent(object):
         started = time.time()
         # 异步抽取长期记忆，立即返回，不拖慢本轮
         memory.extract_async(user_id, text)
+
+        if _USE_LOCAL and config.LLM_API_KEY:
+            return self._respond_local(text, session_id, user_id, stream, extra_context, started)
 
         ok, reason = pi_bridge.available()
         if not ok:
@@ -248,6 +255,72 @@ class Agent(object):
         """文件卡之外，只留行程卡与会诊卡——天气/酒店/路线卡的信息已经编进文件了。"""
         keep = [c for c in cards if c.get("type") in ("itinerary", "experts")]
         return keep + [bundle]
+
+    # ---------------- 本地工具循环 ----------------
+    def _respond_local(self, text, session_id, user_id, stream, extra_context, started):
+        """直接调模型 + 自己的工具注册表。Pi 缺 MCP 时的主链路。"""
+        mem = memory.context_for(user_id)
+        ctx = "\n\n".join([x for x in (
+            extra_context,
+            ("[我对你的长期了解，来自之前的对话]\n" + mem) if mem else None,
+        ) if x])
+
+        def on_tool(step):
+            if not stream:
+                return
+            try:
+                stream({"type": "tool_execution_start", "toolName": step["tool"],
+                        "args": step["arguments"], "toolCallId": step["tool"]})
+                stream({"type": "tool_execution_end", "toolName": step["tool"],
+                        "isError": not step["ok"], "durationMs": step["elapsed_ms"],
+                        "toolCallId": step["tool"]})
+            except Exception:  # noqa: BLE001 前端断开不影响本轮
+                pass
+
+        steps, cards, engine = [], [], "local"
+        err = None
+        try:
+            reply, steps, cards = local_agent.respond(text, ctx, on_tool)
+        except Exception as e:  # noqa: BLE001 模型挂了退回规则编排
+            reply = ""
+            err = "%s: %s" % (type(e).__name__, e)
+            _mark_model_down(err)
+
+        if not reply:
+            fb_reply, fb_steps, fb_cards = fallback.respond(text)
+            steps = steps + fb_steps
+            steps.insert(0, {"title": "降级模式", "kind": "warn",
+                             "detail": ("本地模型编排失败：%s" % err) if err else "模型没有返回内容"})
+            bundle = self._deliver(fb_cards)
+            cards = self._keep_with_bundle(fb_cards, bundle) if bundle else fb_cards
+            return self._pack(fb_reply + _NOTE, steps, cards, "fallback", {}, started)
+
+        if stream:
+            try:
+                stream({"type": "message_update",
+                        "assistantMessageEvent": {"type": "text_delta", "delta": reply}})
+            except Exception:  # noqa: BLE001
+                pass
+
+        for card in cards:
+            if card.get("type") != "itinerary":
+                continue
+            issues = checker.review(card["data"], text)
+            if issues:
+                steps.append({"title": "复核行程", "kind": "thought",
+                              "detail": "独立视角发现 %d 条需要注意" % len(issues)})
+                reply += "\n\n**自检**\n" + "\n".join(
+                    "- %s %s" % ("⚠" if i["level"] == "warn" else "·", i["text"])
+                    for i in issues)
+            break
+
+        bundle = self._deliver(cards)
+        if bundle:
+            steps.append({"title": "生成攻略文件", "kind": "deliver",
+                          "detail": "天气、酒店、行程、预算、地图都编进文件了"})
+            cards = self._keep_with_bundle(cards, bundle)
+
+        return self._pack(reply, steps, cards, engine, {}, started)
 
     @staticmethod
     def _deliver(cards):

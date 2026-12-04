@@ -18,6 +18,7 @@
     change: null, hist: [], saveTimer: null, saving: false, pendingSave: false, savePromise: null, lastSaved: "",
     map: null, layer: null, markers: {}, legend: null,
     busy: false, booted: false, drag: null, mobile: "days",
+    wLeft: 344, wRight: 320, lc: false, rc: false, collapsedDays: {},
     addDay: 1
   };
 
@@ -204,6 +205,7 @@
       $("trip-title").textContent = "还没有行程";
       $("trip-sub").textContent = "在下面说一句，我来排";
       $("pill-input").placeholder = "说一句：泉州 2 天，预算 1200，想看古建筑";
+      $("btn-undo").disabled = true;
       return;
     }
     var p = S.plan, s = p.summary || {};
@@ -214,6 +216,7 @@
     bits.push("已排 ¥" + (s.total_cost || 0));
     $("trip-sub").textContent = bits.join(" · ");
     $("pill-input").placeholder = "说一句：把第二天下午换成室内";
+    $("btn-undo").disabled = !S.hist.length;
   }
 
   function changeSets() {
@@ -227,8 +230,15 @@
 
   function badgeOf(a, sets) {
     if (sets.add[a.name]) { return '<i class="badge">新增</i>'; }
-    if (sets.move[a.name]) { return '<i class="badge move">移到 D' + sets.move[a.name].to_day + "</i>"; }
-    if (sets.time[a.name]) { return '<i class="badge time">' + escapeHtml(sets.time[a.name].from) + "→" + escapeHtml(sets.time[a.name].to) + "</i>"; }
+    if (sets.move[a.name]) {
+      return '<i class="badge move" title="从 D' + sets.move[a.name].from_day + ' 移过来">→D' +
+        sets.move[a.name].to_day + "</i>";
+    }
+    if (sets.time[a.name]) {
+      // 角标只放新时刻，旧时刻进 title：六张卡全带「09:49→09:29」会把列表撑得很吵
+      return '<i class="badge time" title="原 ' + escapeHtml(sets.time[a.name].from) + '，现 ' +
+        escapeHtml(sets.time[a.name].to) + '">→' + escapeHtml(sets.time[a.name].to) + "</i>";
+    }
     return "";
   }
 
@@ -278,15 +288,18 @@
           "</article>";
       }).join("");
 
-      return '<section class="day" data-day="' + day.index + '">' +
-        '<header class="day-h"><span class="dnum' + (di ? " d" + Math.min(di + 1, 4) : "") + '">D' + day.index + "</span>" +
+      var collapsed = S.collapsedDays[day.index] ? " collapsed" : "";
+      return '<section class="day' + collapsed + '" data-day="' + day.index + '">' +
+        '<header class="day-h" data-dayhead="' + day.index + '">' +
+        '<button class="day-chev" data-daytoggle="' + day.index + '" aria-label="折叠这天">▾</button>' +
+        '<span class="dnum' + (di ? " d" + Math.min(di + 1, 4) : "") + '">D' + day.index + "</span>" +
         '<span class="ddate">' + escapeHtml(md(day.date)) + " " + escapeHtml(day.weekday || "") + "</span>" +
         '<span class="dw">' + escapeHtml(day.weather || "") +
         (day.tmax != null ? " " + day.tmin + "~" + day.tmax + "℃" : "") + "</span>" +
         "<em>" + (day.attractions || []).filter(function (a) { return !a.skipped; }).length + " 个点</em>" +
         '<button class="day-more" data-daymenu="' + day.index + '" aria-label="这天更多">⋯</button></header>' +
-        '<div class="items" data-drop="' + day.index + '">' + inner +
-        '<button class="add-inline" data-add="' + day.index + '">＋ 添加地点</button></div></section>';
+        '<div class="day-body"><div class="items" data-drop="' + day.index + '">' + inner +
+        '<button class="add-inline" data-add="' + day.index + '">＋ 添加地点</button></div></div></section>';
     }).join("");
 
     body.scrollTop = S.resetScroll ? 0 : keepTop;
@@ -308,7 +321,11 @@
       '<div class="cost-parts"><span>门票 ¥' + (s.ticket_cost || 0) + "</span>" +
       "<span>住宿 ¥" + (s.hotel_cost || 0) + "</span>" +
       "<span>餐饮 ¥" + (s.food_cost || 0) + "</span>" +
-      "<span>交通 ¥" + (s.transport_cost || 0) + "</span></div>";
+      "<span>交通 ¥" + (s.transport_cost || 0) + "</span></div>" +
+      '<div class="tmodes">' + ["步行", "公交", "自驾"].map(function (m) {
+        var cur = ((S.plan.days || [])[0] || {}).transportation || "公交";
+        return '<button class="tmode' + (m === cur ? " on" : "") + '" data-tmode="' + m + '">' + m + "</button>";
+      }).join("") + "</div>";
   }
 
   function renderChangeBar() {
@@ -389,6 +406,24 @@
     $("map-legend").innerHTML = "";
   }
 
+  function setTransport(mode) {
+    if (!S.tripId || !hasPlan()) { return; }
+    pushHist();
+    api("/api/trips/" + S.tripId, {
+      method: "PATCH",
+      body: { plan: cleanPlan(S.plan), transport: mode }
+    }).then(function (r) {
+      S.plan = r.plan;
+      S.plan.__tripId = S.tripId;
+      S.sel = null;
+      S.change = { items: r.change, message: (r.diff || {}).message, at: Date.now() };
+      S.lastSaved = hmNow();
+      setSaveState("已保存 " + S.lastSaved);
+      renderAll();
+      toast("市内交通改成「" + mode + "」，时刻已重算");
+    }).catch(function (e) { toast("切换失败：" + e.message); });
+  }
+
   /* ---------------- 选中态 ---------------- */
   function select(day, idx, pan) {
     S.sel = (day == null) ? null : { day: +day, idx: +idx };
@@ -414,6 +449,19 @@
       var pin = node && node.querySelector(".pin");
       if (pin) { pin.classList.toggle("sel", !!S.sel && k === S.sel.day + ":" + S.sel.idx); }
     });
+  }
+
+  function fitDay(idx) {
+    if (!S.map) { return; }
+    var day = dayOf(idx);
+    if (!day) { return; }
+    var pts = (day.attractions || [])
+      .filter(function (a) { return a.lng != null && a.lat != null; })
+      .map(spotLatLng);
+    if (!pts.length) { toast("这天的点位没有坐标"); return; }
+    S.map.fitBounds(L.latLngBounds(pts), { padding: [50, 50], maxZoom: 15 });
+    S.sel = null;
+    paintSelection();
   }
 
   /* ---------------- 右栏：地点池 ---------------- */
@@ -499,7 +547,8 @@
         (p.rating ? '<span class="rating">★' + p.rating + "</span>" : "") + "</div>" +
         '<div class="sub">' + escapeHtml(catOf(p)) + (p.address ? " · " + escapeHtml(p.address) : "") + "</div></div>" +
         '<div class="acts">' + (at ? '<span class="st">' + escapeHtml(at) + "</span>"
-          : '<button class="plus" data-plus="' + escapeHtml(p.name) + '" title="加入行程">＋</button>') + "</div></div>";
+          : '<button class="plus" data-plus="' + escapeHtml(p.name) + '" title="加入行程">＋</button>') +
+        '<button class="row-more" data-pmore="' + escapeHtml(p.name) + '" aria-label="更多">⋯</button></div></div>';
     }).join("");
   }
 
@@ -790,6 +839,84 @@
           var dst = dayOf(it.to);
           dst.attractions.push(arr.splice(idx, 1)[0]);
           S.sel = { day: +it.to, idx: dst.attractions.length - 1 };
+        });
+      }
+    });
+  }
+
+  function openPlaceDetail(p) {
+    if (!p) { return; }
+    var mask = sheet("地点详情", '<div class="list-hint">读取详情…</div>');
+    var box = mask.querySelector(".sheet-body");
+
+    function paint(extra) {
+      var d = extra || {};
+      var photos = ((d.photos && d.photos.length) ? d.photos : (p.photos || []));
+      var open = d.open_time || p.open_time || "未取到";
+      var phone = d.tel || p.tel || "";
+      var days = (S.plan.days || []).map(function (dd) {
+        return '<button class="ghost" data-pdday="' + dd.index + '">加入 D' + dd.index + "</button>";
+      }).join("");
+      box.innerHTML = '<div class="pd">' +
+        (photos[0] ? '<img class="pd-img" src="' + escapeHtml(photos[0]) + '" alt="">' : "") +
+        '<div class="pd-head"><b>' + escapeHtml(p.name) + "</b>" +
+        (p.rating ? '<span class="rating">★' + p.rating + "</span>" : "") + "</div>" +
+        '<div class="pd-meta">' + escapeHtml(catOf(p)) + "</div>" +
+        '<div class="pd-row"><span>地址</span><b>' + escapeHtml(d.address || p.address || "未取到") + "</b></div>" +
+        '<div class="pd-row"><span>营业</span><b>' + escapeHtml(open) + "</b></div>" +
+        (phone ? '<div class="pd-row"><span>电话</span><b>' + escapeHtml(phone) + "</b></div>" : "") +
+        '<div class="pd-acts">' + days + '<button class="primary" data-pdmap="1">在地图上看</button></div>' +
+        "</div>";
+    }
+
+    paint();
+    if (p.id) {
+      api("/api/mcp", { method: "POST", body: {
+        jsonrpc: "2.0", id: 1, method: "tools/call",
+        params: { name: "poi.get_detail", arguments: { poi_id: p.id } }
+      } }).then(function (r) {
+        var d = (r.result || {}).structuredContent || {};
+        if (d && d.name) { paint(d); }
+      }).catch(function () { /* 详情取不到就用手上的字段 */ });
+    }
+
+    box.addEventListener("click", function (e) {
+      var dayBtn = e.target.closest("[data-pdday]");
+      if (dayBtn) {
+        addToDay(p.name, +dayBtn.dataset.pdday);
+        mask.remove();
+        return;
+      }
+      if (e.target.closest("[data-pdmap]")) {
+        mask.remove();
+        if (p.lng != null && S.map) { S.map.setView(spotLatLng(p), 15); }
+      }
+    });
+  }
+
+  function placeMenu(anchor, name) {
+    var p = S.pool.filter(function (x) { return x.name === name; })[0];
+    var at = plannedAt(name);
+    var items = [{ label: "查看详情", act: "detail" }];
+    (S.plan.days || []).forEach(function (d) {
+      items.push({ label: "加入 D" + d.index, act: "add", day: d.index });
+    });
+    items.push({ label: "在地图上看", act: "map" });
+    if (at) { items.push({ label: "从行程中移除", act: "del", danger: true }); }
+    menu(anchor, items, function (i) {
+      var it = items[i];
+      if (it.act === "detail") { openPlaceDetail(p || { name: name }); return; }
+      if (it.act === "add") { addToDay(name, it.day); return; }
+      if (it.act === "map") {
+        if (p && p.lng != null && S.map) { S.map.setView(spotLatLng(p), 14); }
+        return;
+      }
+      if (it.act === "del") {
+        edit(function () {
+          (S.plan.days || []).forEach(function (d) {
+            d.attractions = (d.attractions || []).filter(function (a) { return a.name !== name; });
+          });
+          S.sel = null;
         });
       }
     });
@@ -1233,34 +1360,71 @@
   }
 
   /* ---------------- 分隔条 / 折叠 / 移动端 ---------------- */
+  /* ---------------- 布局：可拖动 / 可收起 ---------------- */
+  function animateMapResize(ms) {
+    if (!S.map) { return; }
+    var end = performance.now() + (ms || 320);
+    (function tick() {
+      if (!S.map) { return; }
+      S.map.invalidateSize({ pan: false });
+      if (performance.now() < end) { requestAnimationFrame(tick); }
+    })();
+  }
+
+  /* 列宽直接写成 px，grid-template-columns 才能过渡；用 CSS 变量不会触发动画 */
+  function applyLayout() {
+    var stage = $("stage");
+    var l = S.lc ? 0 : Math.round(S.wLeft);
+    var r = S.rc ? 0 : Math.round(S.wRight);
+    // 类名负责「淡出 / 让出指针事件」，内联列宽负责动画，两者缺一不可
+    stage.classList.toggle("lc", S.lc);
+    stage.classList.toggle("rc", S.rc);
+    stage.style.gridTemplateColumns = l + "px " + (l ? 8 : 0) + "px minmax(0, 1fr) " +
+      (r ? 8 : 0) + "px " + r + "px";
+    $("tab-left").hidden = !S.lc;
+    $("tab-right").hidden = !S.rc;
+    $("btn-collapse-left").textContent = S.lc ? "›" : "‹";
+    $("btn-collapse-right").textContent = S.rc ? "‹" : "›";
+  }
+
+  function toggleCollapse(side) {
+    if (side === "left") { S.lc = !S.lc; } else { S.rc = !S.rc; }
+    try {
+      localStorage.setItem("zx-lc", S.lc ? "1" : "0");
+      localStorage.setItem("zx-rc", S.rc ? "1" : "0");
+    } catch (e) { /* 隐私模式 */ }
+    applyLayout();
+    animateMapResize(340);
+  }
+
   function initSplitter() {
     var stage = $("stage");
     try {
-      var sl = localStorage.getItem("zx-w-left");
-      var sr = localStorage.getItem("zx-w-right");
-      if (sl) { stage.style.setProperty("--w-left", sl); }
-      if (sr) { stage.style.setProperty("--w-right", sr); }
+      S.wLeft = parseFloat(localStorage.getItem("zx-w-left")) || 344;
+      S.wRight = parseFloat(localStorage.getItem("zx-w-right")) || 320;
+      S.lc = localStorage.getItem("zx-lc") === "1";
+      S.rc = localStorage.getItem("zx-rc") === "1";
     } catch (e) { /* 隐私模式 */ }
+    applyLayout();
 
     $$(".splitter").forEach(function (sp) {
+      var side = sp.dataset.split;
       sp.addEventListener("pointerdown", function (e) {
         if (e.button !== 0) { return; }
         e.preventDefault();
-        var side = sp.dataset.split;
+        if ((side === "left" && S.lc) || (side === "right" && S.rc)) { return; }
         var startX = e.clientX;
-        var startW = parseFloat(getComputedStyle(stage).getPropertyValue(side === "left" ? "--w-left" : "--w-right"));
-        var raf = 0;
+        var startW = side === "left" ? S.wLeft : S.wRight;
         sp.setPointerCapture(e.pointerId);
         document.body.classList.add("resizing");
 
         function move(ev) {
           var dx = ev.clientX - startX;
           var w = side === "left" ? startW + dx : startW - dx;
-          w = Math.max(240, Math.min(w, 560));
-          stage.style.setProperty(side === "left" ? "--w-left" : "--w-right", w + "px");
-          if (!raf && S.map) {
-            raf = requestAnimationFrame(function () { raf = 0; S.map.invalidateSize(); });
-          }
+          w = Math.max(248, Math.min(w, side === "left" ? 560 : 520));
+          if (side === "left") { S.wLeft = w; } else { S.wRight = w; }
+          applyLayout();
+          if (S.map) { S.map.invalidateSize({ pan: false }); }
         }
         function up() {
           sp.removeEventListener("pointermove", move);
@@ -1268,30 +1432,45 @@
           document.body.classList.remove("resizing");
           try {
             localStorage.setItem("zx-w-" + side,
-              stage.style.getPropertyValue(side === "left" ? "--w-left" : "--w-right"));
+              String(Math.round(side === "left" ? S.wLeft : S.wRight)));
           } catch (err) { /* 忽略 */ }
-          if (S.map) { setTimeout(function () { S.map.invalidateSize(); }, 80); }
+          animateMapResize(140);
         }
         sp.addEventListener("pointermove", move);
         sp.addEventListener("pointerup", up);
       });
+
+      // 键盘也能调：左右方向键每次 16px，和拖拽共用同一套边界
+      sp.addEventListener("keydown", function (e) {
+        var grow = side === "left" ? "ArrowRight" : "ArrowLeft";
+        var shrink = side === "left" ? "ArrowLeft" : "ArrowRight";
+        if (e.key !== grow && e.key !== shrink) { return; }
+        e.preventDefault();
+        var delta = e.key === grow ? 16 : -16;
+        if (side === "left") {
+          S.wLeft = Math.max(248, Math.min(560, S.wLeft + delta));
+        } else {
+          S.wRight = Math.max(248, Math.min(520, S.wRight - delta));
+        }
+        applyLayout();
+        animateMapResize(160);
+      });
+
       sp.addEventListener("dblclick", function () {
-        stage.style.setProperty("--w-left", "344px");
-        stage.style.setProperty("--w-right", "320px");
-        try { localStorage.removeItem("zx-w-left"); localStorage.removeItem("zx-w-right"); } catch (e) { /* 忽略 */ }
-        if (S.map) { S.map.invalidateSize(); }
+        S.wLeft = 344; S.wRight = 320; S.lc = false; S.rc = false;
+        try {
+          localStorage.removeItem("zx-w-left");
+          localStorage.removeItem("zx-w-right");
+        } catch (e) { /* 忽略 */ }
+        applyLayout();
+        animateMapResize(340);
       });
     });
 
-    function collapse(side) {
-      var cls = side === "left" ? "lc" : "rc";
-      stage.classList.toggle(cls);
-      var btn = $(side === "left" ? "btn-collapse-left" : "btn-collapse-right");
-      if (btn) { btn.textContent = stage.classList.contains(cls) ? "›" : "‹"; }
-      if (S.map) { setTimeout(function () { S.map.invalidateSize(); }, 80); }
-    }
-
-    $("btn-collapse-left").addEventListener("click", function () { collapse("left"); });
+    $("btn-collapse-left").addEventListener("click", function () { toggleCollapse("left"); });
+    $("btn-collapse-right").addEventListener("click", function () { toggleCollapse("right"); });
+    $("tab-left").addEventListener("click", function () { toggleCollapse("left"); });
+    $("tab-right").addEventListener("click", function () { toggleCollapse("right"); });
 
     $$(".mtabs button").forEach(function (b) {
       b.addEventListener("click", function () {
@@ -1318,6 +1497,15 @@
       }
       var add = e.target.closest("[data-add]");
       if (add) { openAddPlace(+add.dataset.add); return; }
+      var tog = e.target.closest("[data-daytoggle]");
+      if (tog) {
+        var ti = +tog.dataset.daytoggle;
+        S.collapsedDays[ti] = !S.collapsedDays[ti];
+        tog.closest(".day").classList.toggle("collapsed", !!S.collapsedDays[ti]);
+        return;
+      }
+      var head = e.target.closest("[data-dayhead]");
+      if (head) { fitDay(+head.dataset.dayhead); return; }
       var dayMore = e.target.closest("[data-daymenu]");
       if (dayMore) {
         var d = dayOf(dayMore.dataset.daymenu);
@@ -1346,6 +1534,8 @@
     });
 
     $("places-list").addEventListener("click", function (e) {
+      var more = e.target.closest("[data-pmore]");
+      if (more) { placeMenu(more, more.dataset.pmore); return; }
       var plus = e.target.closest("[data-plus]");
       if (plus) {
         if (!S.plan) { return; }
@@ -1360,6 +1550,13 @@
         renderPool();
         if (p && p.lng != null && S.map) { S.map.panTo(spotLatLng(p)); S.map.setZoom(13); }
       }
+    });
+
+    $("places-list").addEventListener("contextmenu", function (e) {
+      var row = e.target.closest(".prow");
+      if (!row) { return; }
+      e.preventDefault();
+      placeMenu(row, row.dataset.name);
     });
 
     $("place-q").addEventListener("input", function (e) {
@@ -1449,6 +1646,29 @@
         else if (btn.dataset.act === "export") { openExport(btn); }
         else if (btn.dataset.act === "share") { share(); }
       });
+    });
+
+    $("btn-undo").addEventListener("click", undo);
+
+    $("cost-bar").addEventListener("click", function (e) {
+      var b = e.target.closest("[data-tmode]");
+      if (!b || b.classList.contains("on")) { return; }
+      setTransport(b.dataset.tmode);
+    });
+
+    document.addEventListener("keydown", function (e) {
+      var tag = (e.target && e.target.tagName) || "";
+      var typing = tag === "INPUT" || tag === "TEXTAREA" || (e.target && e.target.isContentEditable);
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === "z" && !typing) {
+        e.preventDefault();
+        undo();
+        return;
+      }
+      if (e.key !== "Escape") { return; }
+      if (openMenu) { closeMenu(); return; }
+      var masks = $$(".sheet-mask");
+      if (masks.length) { masks[masks.length - 1].remove(); return; }
+      if (!$("thread").hidden) { showThread(false); }
     });
 
     $("pill-send").addEventListener("click", send);

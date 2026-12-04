@@ -43,6 +43,7 @@
     </div>
     <div class="tb-actions">
       <span class="save-state" id="save-state"></span>
+      <button class="tb-btn" id="btn-undo" title="撤销上一步（Ctrl+Z）" disabled>撤销</button>
       <button class="tb-btn" data-act="health" title="按规则检查这份行程">体检</button>
       <button class="tb-btn" data-act="compare" title="省钱版 vs 省时版">对比</button>
       <button class="tb-btn" data-act="export" title="攻略 / 日历">导出</button>
@@ -67,7 +68,7 @@
       <div class="pfoot" id="cost-bar"></div>
     </aside>
 
-    <div class="splitter" data-split="left" role="separator" aria-orientation="vertical" title="拖动调整宽度，双击复位">
+    <div class="splitter" data-split="left" role="separator" aria-orientation="vertical" tabindex="0" title="拖动调整宽度，双击复位">
       <span class="grip"></span>
     </div>
 
@@ -76,7 +77,7 @@
       <div class="map-legend" id="map-legend"></div>
     </section>
 
-    <div class="splitter" data-split="right" role="separator" aria-orientation="vertical" title="拖动调整宽度，双击复位">
+    <div class="splitter" data-split="right" role="separator" aria-orientation="vertical" tabindex="0" title="拖动调整宽度，双击复位">
       <span class="grip"></span>
     </div>
 
@@ -99,6 +100,7 @@
           <button class="ph-icon" id="f-rate" title="评分下限" aria-label="评分下限">
             <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M12 4.5l2.3 4.7 5.2.7-3.8 3.7.9 5.2-4.6-2.4-4.6 2.4.9-5.2L4.5 9.9l5.2-.7z"></path></svg>
           </button>
+          <button class="ph-icon" id="btn-collapse-right" title="收起右栏" aria-label="收起右栏">›</button>
           <button class="ph-icon" id="f-sort" title="排序" aria-label="排序">
             <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M8 5v14M5 8l3-3 3 3M16 19V5M13 16l3 3 3-3"></path></svg>
           </button>
@@ -110,6 +112,9 @@
       </div>
       <div class="plist" id="places-list"></div>
     </aside>
+
+    <button class="edge-tab tab-left" id="tab-left" hidden>行程</button>
+    <button class="edge-tab tab-right" id="tab-right" hidden>地点</button>
   </div>
 
   <div class="empty-stage" id="empty-stage" hidden>
