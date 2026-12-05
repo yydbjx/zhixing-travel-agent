@@ -285,9 +285,11 @@
         var leg = "";
         if (!isMeal && !isNote) {
           if (seenSpot && (it.transit_min || it.transit_km)) {
-            leg = '<div class="leg">' + legGlyph(it.transit_mode) +
+            leg = '<button class="leg" data-leg="' + day.index + ":" + seq + '" title="改这一段的出行方式">' +
+              legGlyph(it.transit_mode) +
               escapeHtml((it.transit_mode || "") + " " + (it.transit_min || 0) + " 分钟") +
-              (it.transit_km ? '<em>' + it.transit_km + " km</em>" : "") + "</div>";
+              (it.transit_km ? '<em>' + it.transit_km + " km</em>" : "") +
+              (it.transit_manual ? '<i class="leg-pin">已指定</i>' : "") + "</button>";
           }
           seenSpot = true;
         }
@@ -298,18 +300,6 @@
           (sel ? " sel" : "") +
           (multi && !isNote && S.multi.pick[pickKey] ? " picked" : "") +
           (multi && !isNote ? " picking" : "");
-
-        var roundBtn;
-        if (isNote) {
-          roundBtn = '<button class="dp-round" data-editnote="' + day.index + ":" + seq +
-            '" title="编辑备注" aria-label="编辑备注">' + pencilGlyph() + "</button>";
-        } else if (isMeal && !it.poi_id) {
-          roundBtn = '<button class="dp-round" data-swap="' + day.index + ":" + seq +
-            '" title="换一家" aria-label="换一家">' + swapGlyph() + "</button>";
-        } else {
-          roundBtn = '<button class="dp-round" data-info="' + day.index + ":" + seq +
-            '" title="地点详情" aria-label="地点详情">' + infoGlyph() + "</button>";
-        }
 
         return leg + '<article class="' + cls + '" tabindex="0" data-day="' + day.index +
           '" data-seq="' + seq + '"' + (r.k === "a" ? ' data-idx="' + r.i + '"' : "") + ">" +
@@ -333,14 +323,13 @@
                 ' title="上移" aria-label="上移">' + chevGlyph(1) + "</button>" +
               '<button data-nudge="' + day.index + ":" + seq + ':1"' + (seq === rows.length - 1 ? " disabled" : "") +
                 ' title="下移" aria-label="下移">' + chevGlyph(0) + "</button>" +
-            "</div>" + roundBtn +
+            "</div>" +
             '<button class="row-more" data-rowmenu="' + day.index + ":" + seq +
               '" aria-label="更多">⋯</button>' +
           "</div></article>";
       }).join("");
 
       var collapsed = S.collapsedDays[day.index] ? " collapsed" : "";
-      var keptCount = (day.attractions || []).filter(function (a) { return !a.skipped; }).length;
       var last = di === days.length - 1;
 
       return '<section class="day' + collapsed + '" data-day="' + day.index + '">' +
@@ -349,8 +338,7 @@
         '<div class="dh-main">' +
           '<div class="dh-line1"><span class="dnum' + (di ? " d" + Math.min(di + 1, 4) : "") +
             '">D' + day.index + "</span>" +
-            '<span class="ddate">' + escapeHtml(md(day.date)) + " " + escapeHtml(day.weekday || "") + "</span>" +
-            "<em>" + keptCount + " 个点</em></div>" +
+            '<span class="ddate">' + escapeHtml(md(day.date)) + " " + escapeHtml(day.weekday || "") + "</span></div>" +
           '<div class="dh-line2"><span class="dw">' + escapeHtml(day.weather || "") +
             (day.tmax != null ? " " + day.tmin + "~" + day.tmax + "℃" : "") + "</span>" +
             (day.start_at ? '<i class="day-flag">' + escapeHtml(day.start_at) + " 起</i>" : "") +
@@ -1009,15 +997,16 @@
     S.pool = [];
     S.poolLoading = true;
     renderPool();
-    var kws = ["景点"];
+    // 候选池按「几类各搜一批」攒，不是一个关键词搜 10 条就完事：
+    // 这样右栏才有得挑，而不是永远只有十来个景点
+    var kws = ["景点", "美食", "公园", "博物馆"];
     (S.plan.interests || []).slice(0, 2).forEach(function (k) {
-      if (kws.indexOf(k) < 0) { kws.push(k); }
+      if (k && kws.indexOf(k) < 0) { kws.push(k); }
     });
-    kws.push("美食");
 
     (function next(i) {
       if (i >= kws.length) { S.poolLoading = false; renderPool(); return; }
-      searchPlaces(city, kws[i], 10).then(function (items) {
+      searchPlaces(city, kws[i], 25).then(function (items) {
         var seen = {};
         S.pool.forEach(function (p) { seen[p.name] = 1; });
         items.forEach(function (p) {
@@ -1908,6 +1897,8 @@
   }
 
   function menu(anchor, items, onPick) {
+    // 同一个按钮再点一次 = 收起，而不是原地重开
+    if (openMenu && openMenu._anchor === anchor) { closeMenu(); return; }
     closeMenu();
     var el = document.createElement("div");
     el.className = "ctx";
@@ -1922,6 +1913,7 @@
     el.style.left = Math.max(8, left) + "px";
     el.style.top = Math.max(8, top) + "px";
     openMenu = el;
+    el._anchor = anchor;
     el.addEventListener("click", function (e) {
       var b = e.target.closest("button");
       if (!b) { return; }
@@ -1931,6 +1923,8 @@
     setTimeout(function () {
       document.addEventListener("mousedown", function onDoc(ev) {
         if (openMenu !== el) { document.removeEventListener("mousedown", onDoc, true); return; }
+        // 点的是打开它的那个按钮：交给按钮自己的 click 去「收起」，这里别先关掉
+        if (el._anchor && el._anchor.contains(ev.target)) { return; }
         if (!el.contains(ev.target)) {
           document.removeEventListener("mousedown", onDoc, true);
           closeMenu();
@@ -1999,6 +1993,25 @@
       if (it.act === "edit") { editNoteRow(dayIdx, seq); return; }
       if (it.act === "day") { moveRow(dayIdx, seq, it.to, 999); return; }
       if (it.act === "del") { delRow(dayIdx, seq); }
+    });
+  }
+
+  /* 点那截通勤，只改这一段的出行方式；不点就跟着当天的默认走 */
+  function legMenu(anchor, dayIdx, seq) {
+    var day = dayOf(dayIdx);
+    var row = rowAt(dayIdx, seq);
+    if (!day || !row || row.k !== "a") { return; }
+    var dm = day.transportation || "公交";
+    var items = [{ label: "跟随当天（" + dm + "）", act: "" }];
+    ["步行", "公交", "自驾"].forEach(function (m) {
+      items.push({ label: m + (row.it.transit_manual === m ? " ✓" : ""), act: m });
+    });
+    menu(anchor, items, function (i) {
+      var it = items[i];
+      edit(function () {
+        if (it.act) { row.it.transit_manual = it.act; }
+        else { delete row.it.transit_manual; }
+      }, true);
     });
   }
 
@@ -2939,6 +2952,13 @@
       if (nudge) {
         var nb = nudge.dataset.nudge.split(":");
         nudgeRow(+nb[0], +nb[1], +nb[2]);
+        return;
+      }
+
+      var legBtn = e.target.closest("[data-leg]");
+      if (legBtn) {
+        var lb = legBtn.dataset.leg.split(":");
+        legMenu(legBtn, +lb[0], +lb[1]);
         return;
       }
 

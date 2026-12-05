@@ -291,7 +291,9 @@ def recompute(plan, home=None, transport=None):
             km = schedule.distance_km(prev, pt) if prev else None
             if km is None:
                 km = 0
-            tmin, tmode = schedule.transit(mode, km)
+            # 这一段用户点过「步行/公交/自驾」就听他的，否则跟着当天默认走
+            manual = (a.get("transit_manual") or "").strip()
+            tmin, tmode = schedule.transit(manual or mode, km, manual=bool(manual))
             arrive = cursor + tmin
             stay = int(a.get("visit_duration") or schedule.stay_minutes(a))
             windows = schedule.parse_open(a.get("open_time"))

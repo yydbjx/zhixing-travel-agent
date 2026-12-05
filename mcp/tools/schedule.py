@@ -56,15 +56,18 @@ def distance_km(a, b):
     return round(2 * r * math.asin(math.sqrt(h)), 2)
 
 
-def transit(mode, km):
+def transit(mode, km, manual=False):
     """市内通勤估算，返回 (分钟, 方式标签)。
 
     km 为 None（缺坐标）时按 0 处理——宁可少算一段路，也不要因为一个
     空坐标把整张行程算崩。
+
+    manual=True 表示这一段是用户点名要的方式（「这段我就是要打车」），
+    那就不能用「隔壁街区走路更快」的启发式替他改掉。
     """
     if km is None:
-        return 0, "步行"
-    if km < WALK_INSTEAD_KM:
+        return 0, mode or "步行"
+    if not manual and km < WALK_INSTEAD_KM:
         # 隔壁街区还叫个车反而浪费时间
         return int(round(km * 60 / 4.8)), "步行"
     cfg = TRANSIT.get(mode or "公交") or TRANSIT["公交"]

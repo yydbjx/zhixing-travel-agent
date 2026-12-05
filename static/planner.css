@@ -18,6 +18,8 @@
   --warn: #b3402f;
   --row-hover: #f3ece2;
   --pill: #fff;
+  --bar: rgba(120, 90, 60, .20);
+  --bar-hover: rgba(120, 90, 60, .38);
   --shadow: rgba(120, 90, 60, .16);
   --radius: 12px;
   --w-left: 344px;
@@ -41,10 +43,23 @@ html[data-theme="dark"] {
   --warn: #ff7a6b;
   --row-hover: #1b2942;
   --pill: #1a2740;
+  --bar: rgba(150, 175, 215, .22);
+  --bar-hover: rgba(150, 175, 215, .45);
   --shadow: rgba(0, 0, 0, .45);
 }
 
 * { box-sizing: border-box; }
+
+/* 细滚动条：平时几乎看不见，悬停才浮出来（TREK 也是这个观感） */
+* { scrollbar-width: thin; scrollbar-color: var(--bar) transparent; }
+*::-webkit-scrollbar { width: 6px; height: 6px; }
+*::-webkit-scrollbar-track { background: transparent; }
+*::-webkit-scrollbar-thumb {
+  background: var(--bar); border-radius: 999px; border: 1px solid transparent;
+  background-clip: content-box;
+}
+*::-webkit-scrollbar-thumb:hover { background: var(--bar-hover); background-clip: content-box; }
+*::-webkit-scrollbar-corner { background: transparent; }
 html, body { height: 100%; }
 body {
   margin: 0; font-family: var(--font); color: var(--text); background: var(--bg);
@@ -259,8 +274,8 @@ body.dragging-now .dp-grip { cursor: grabbing; }
 .meal-row:hover .row-acts, .meal-row:focus-visible .row-acts,
 .note-row:hover .row-acts, .note-row:focus-visible .row-acts {
   max-width: 132px; opacity: 1; }
-.dp-reorder { display: flex; gap: 1px; }
-.dp-reorder button { width: 14px; height: 16px; display: grid; place-items: center;
+.dp-reorder { display: flex; flex-direction: column; align-items: center; gap: 0; }
+.dp-reorder button { width: 14px; height: 13px; display: grid; place-items: center;
   background: none; border: 0; padding: 0; color: var(--muted); }
 .dp-reorder button:hover:enabled { color: var(--text); }
 .dp-reorder button:disabled { opacity: .3; cursor: default; }
@@ -279,9 +294,12 @@ body.dragging-now .dp-grip { cursor: grabbing; }
 
 /* 点与点之间的交通段 */
 .leg {
-  display: flex; align-items: center; gap: 5px; height: 19px; padding-left: 16px;
-  font-size: 10.5px; color: var(--muted);
+  display: flex; align-items: center; gap: 5px; height: 19px; padding: 0 6px 0 16px;
+  font-size: 10.5px; color: var(--muted); background: none; border: 0; border-radius: 6px;
+  margin-left: 0; width: fit-content; max-width: 100%;
 }
+.leg:hover { color: var(--text-2); background: var(--row-hover); }
+.leg-pin { font-style: normal; font-size: 9.5px; color: var(--accent-2); opacity: .85; }
 .leg svg { opacity: .7; }
 .leg em { font-style: normal; opacity: .65; }
 
