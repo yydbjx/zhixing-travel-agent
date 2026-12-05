@@ -207,6 +207,7 @@
     renderCats();
     renderScope();
     syncRoutesBtn();
+    renderTripCtl();
     if (ok) { mapPaint(fit); } else { mapClear(); }
   }
 
@@ -509,7 +510,10 @@
 
   function initMap() {
     if (typeof L === "undefined") { return; }
-    try { S.routesOn = localStorage.getItem("zx-routes") === "1"; } catch (e) { S.routesOn = false; }
+    try {
+      S.routesOn = localStorage.getItem("zx-routes") === "1";
+      S.wholeTrip = localStorage.getItem("zx-wholetrip") === "1";
+    } catch (e) { S.routesOn = false; S.wholeTrip = false; }
     S.map = L.map("map", { zoomControl: false, attributionControl: true }).setView([30, 112], 4);
     S.map.on("movestart zoomstart", hideHoverCard);
     L.tileLayer("https://webrd0{s}.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=8&x={x}&y={y}&z={z}",
@@ -614,6 +618,70 @@
     $("map-legend").innerHTML = legend.join("");
     if (fit && bounds.length) { S.map.fitBounds(bounds, { padding: [40, 40] }); }
     drawRoutes();
+  }
+
+  /* ---------------- 整趟行程：右下角开关 + 里程汇总卡 ---------------- */
+  function wholeTripData() {
+    var rows = [], total = 0;
+    (S.plan.days || []).forEach(function (d, i) {
+      var km = 0;
+      (d.attractions || []).forEach(function (a) {
+        if (!a.skipped) { km += Number(a.transit_km) || 0; }
+      });
+      km = Math.round(km * 10) / 10;
+      total += km;
+      rows.push({ color: DAY_COLORS[i % DAY_COLORS.length],
+                  label: "D" + d.index + " · " + (d.theme || md(d.date)),
+                  km: km, mode: d.transportation || "公交" });
+    });
+    return { rows: rows, total: Math.round(total * 10) / 10 };
+  }
+
+  function renderTripCard() {
+    var card = $("trip-card");
+    if (!card) { return; }
+    var d = wholeTripData();
+    card.innerHTML = '<div class="tc-head"><span>总里程</span><b>' + d.total + " km</b></div>" +
+      d.rows.map(function (r) {
+        return '<div class="tc-row"><i class="dot" style="background:' + r.color + '"></i>' +
+          '<span class="tc-name">' + escapeHtml(r.label) + "</span>" +
+          legGlyph(r.mode) + "<em>" + r.km + " km</em></div>";
+      }).join("");
+  }
+
+  function drawWholeTrip() {
+    if (!S.map) { return; }
+    if (!S.wholeLayer) { S.wholeLayer = L.layerGroup().addTo(S.map); }
+    S.wholeLayer.clearLayers();
+    if (!S.wholeTrip || !hasPlan()) { return; }
+    (S.plan.days || []).forEach(function (d, i) {
+      var pts = (d.attractions || []).filter(function (a) { return a.lng != null && !a.skipped; })
+        .map(spotLatLng);
+      if (pts.length > 1) {
+        L.polyline(pts, { color: DAY_COLORS[i % DAY_COLORS.length], weight: 4, opacity: .92 })
+          .addTo(S.wholeLayer);
+      }
+    });
+  }
+
+  function setWholeTrip(on) {
+    S.wholeTrip = !!on;
+    try { localStorage.setItem("zx-wholetrip", S.wholeTrip ? "1" : "0"); } catch (e) { /* 忽略 */ }
+    renderTripCtl();
+    if (S.wholeTrip) { fitAll(); }
+  }
+
+  function renderTripCtl() {
+    var btn = $("trip-btn");
+    if (!btn) { return; }
+    var on = !!S.wholeTrip && hasPlan();
+    btn.classList.toggle("on", on);
+    btn.setAttribute("aria-pressed", on ? "true" : "false");
+    btn.title = on ? "收起整趟路线" : "显示整趟行程";
+    $("trip-hide").hidden = !on;
+    $("trip-card").hidden = !on;
+    if (on) { renderTripCard(); drawWholeTrip(); }
+    else if (S.wholeLayer) { S.wholeLayer.clearLayers(); }
   }
 
   /* ---------------- 预订路线：去程 / 返程 ----------------
@@ -3083,6 +3151,14 @@
   }
 
   function placeDock() {
+    // 整趟行程的开关贴着「地图可见区域」的右下角，不躲到右栏底下
+    var ctl = $("map-trip-ctl");
+    if (ctl) {
+      var rr = (S.rc ? 14 : 14 + Math.round(S.wRight) + 12) + "px";
+      ctl.style.right = rr;
+      var card = $("trip-card");
+      if (card) { card.style.right = rr; }   // 卡片贴在开关正上方
+    }
     // 胶囊固定在窗口正中：面板怎么开合都不动它，这是用户明确要的
     var dock = $("pill-dock");
     if (dock) {
@@ -3392,6 +3468,9 @@
     });
 
     $("scope-chip").addEventListener("click", function () { setScope(null); });
+
+    $("trip-btn").addEventListener("click", function () { setWholeTrip(!S.wholeTrip); });
+    $("trip-hide").addEventListener("click", function () { setWholeTrip(false); });
 
     $("btn-routes").addEventListener("click", function () {
       S.routesOn = !S.routesOn;
