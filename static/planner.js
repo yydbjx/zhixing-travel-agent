@@ -205,7 +205,6 @@
     renderPool();
     renderBulks();
     renderCats();
-    renderChangeBar();
     if (ok) { mapPaint(fit); } else { mapClear(); }
   }
 
@@ -228,29 +227,6 @@
     $("btn-undo").disabled = !S.hist.length;
   }
 
-  function changeSets() {
-    var items = (S.change && S.change.items) || {};
-    var add = {}, move = {}, time = {};
-    (items.added || []).forEach(function (x) { add[x.name] = 1; });
-    (items.moved || []).forEach(function (x) { move[x.name] = x; });
-    (items.retimed || []).forEach(function (x) { time[x.name] = x; });
-    return { add: add, move: move, time: time, raw: items };
-  }
-
-  function badgeOf(a, sets) {
-    if (sets.add[a.name]) { return '<i class="badge">新增</i>'; }
-    if (sets.move[a.name]) {
-      return '<i class="badge move" title="从 D' + sets.move[a.name].from_day + ' 移过来">→D' +
-        sets.move[a.name].to_day + "</i>";
-    }
-    if (sets.time[a.name]) {
-      // 角标只放新时刻，旧时刻进 title：六张卡全带「09:49→09:29」会把列表撑得很吵
-      return '<i class="badge time" title="原 ' + escapeHtml(sets.time[a.name].from) + '，现 ' +
-        escapeHtml(sets.time[a.name].to) + '">→' + escapeHtml(sets.time[a.name].to) + "</i>";
-    }
-    return "";
-  }
-
   function renderDays() {
     var body = $("days-body");
     var keepTop = body.scrollTop;
@@ -263,7 +239,6 @@
     var total = 0;
     days.forEach(function (d) { total += (d.attractions || []).filter(function (a) { return !a.skipped; }).length; });
     $("days-meta").textContent = days.length + " 天 · " + total + " 点";
-    var sets = changeSets();
 
     body.innerHTML = days.map(function (day, di) {
       var rows = [];
@@ -282,29 +257,55 @@
       var inner = rows.map(function (r) {
         if (r.kind === "meal") {
           var mm = r.m;
-          return '<button class="meal-row" data-meal="' + day.index + ":" + r.mi + '" title="换一家餐厅">' +
-            '<span class="row-th ico">' + mealGlyph(mm.slot) + "</span>" +
-            '<span class="row-main"><span class="row-title"><b>' +
-              escapeHtml((mm.slot || "用餐") + " · " + (mm.name || "未定")) + "</b></span>" +
-            '<span class="row-sub"><span class="row-time">' + escapeHtml(mm.time || "") + "</span>" +
-              " · 人均 ¥" + (mm.cost || 0) + "</span></span>" +
-            '<span class="row-swap">换一家</span></button>';
+          var mcat = catMeta({ category: "美食" });
+          var mphoto = (mm.photos || [])[0];
+          var mthumb = mphoto
+            ? '<span class="row-th"><img src="' + escapeHtml(mphoto) + '" alt="" loading="lazy"' +
+              ' onerror="this.parentNode.classList.add(\'ph\');this.remove()"></span>'
+            : '<span class="row-th ph" style="--c:' + mcat.color + '">' + svgIcon(ICON_FORK, 15) + "</span>";
+          return '<article class="meal-row" data-meal="' + day.index + ":" + r.mi + '" tabindex="0">' +
+            // 餐的时刻是 recompute 按景点节奏推的，拖它没有意义，只留一个空占位保持左边缘对齐
+            '<span class="dp-grip" aria-hidden="true"></span>' +
+            mthumb +
+            '<div class="row-main">' +
+              '<div class="row-line1"><span class="row-cat" style="--c:' + mcat.color + '">' +
+                svgIcon(ICON_FORK, 11) + '</span><b class="row-name">' +
+                escapeHtml(mm.name || "未定") + "</b></div>" +
+              '<div class="row-sub"><span class="dp-pill">' + clockGlyph() +
+                escapeHtml(mm.time || "") + "</span>" +
+                (mm.address ? '<span class="row-desc">' + escapeHtml(mm.address) + "</span>" : "") + "</div>" +
+              '<div class="row-pills"><span class="dp-pill">' +
+                escapeHtml(mm.slot || "用餐") + " · 人均 ¥" + (mm.cost || 0) + "</span></div>" +
+            "</div>" +
+            '<div class="row-acts">' +
+              '<button class="dp-round" data-swap="' + day.index + ":" + r.mi +
+                '" title="换一家" aria-label="换一家">' + swapGlyph() + "</button>" +
+              '<button class="row-more" data-focus="' + day.index + ":" + r.mi +
+                '" title="在地图上定位" aria-label="在地图上定位">⋯</button>' +
+            "</div></article>";
         }
 
         var a = r.a;
         var sel = S.sel && S.sel.day === day.index && S.sel.idx === r.ai;
         var pickKey = "s" + day.index + ":" + r.ai;
         var cls = "spot" + (sel ? " sel" : "") +
-          (sets.add[a.name] || sets.move[a.name] || sets.time[a.name] ? " chg" : "") +
           (multi ? " picking" : "") + (multi && S.multi.pick[pickKey] ? " picked" : "");
+        var cat = catMeta(a);
 
-        var timeRange = (a.arrival || a.time || "") +
-          (a.departure ? "–" + a.departure : "");
-        var bits = [];
-        var cat = ((a.category || "").split(";").filter(Boolean).pop()) || "";
-        if (cat) { bits.push(cat); }
-        if (a.address) { bits.push(a.address); }
-        if (!bits.length) { bits.push("停留时长未定"); }
+        var timeRange = (a.arrival || a.time || "") + (a.departure ? "–" + a.departure : "");
+        var photo = (a.photos || [])[0];
+        var thumb = photo
+          ? '<span class="row-th"><img src="' + escapeHtml(photo) + '" alt="" loading="lazy"' +
+            ' onerror="this.parentNode.classList.add(\'ph\');this.remove()"></span>'
+          : '<span class="row-th ph" style="--c:' + cat.color + '">' + svgIcon(cat.d, 15) + "</span>";
+
+        var pills = [];
+        if (a.ticket_price > 0) { pills.push('<span class="dp-pill">门票 ¥' + a.ticket_price + "</span>"); }
+        if (a.rating) { pills.push('<span class="dp-pill ok">★ ' + a.rating + "</span>"); }
+        var openTxt = (a.open_time || "").trim();
+        if (openTxt && !/24\s*小时/.test(openTxt)) {
+          pills.push('<span class="dp-pill">' + escapeHtml(openTxt) + "</span>");
+        }
 
         var leg = "";
         if (seenSpot && (a.transit_min || a.transit_km)) {
@@ -314,21 +315,32 @@
         }
         seenSpot = true;
 
-        var thumb = (a.photos || [])[0]
-          ? '<img class="row-th" src="' + escapeHtml((a.photos || [])[0]) + '" alt="" loading="lazy"' +
-            ' onerror="this.style.visibility=\'hidden\'">'
-          : '<span class="row-th ph">' + escapeHtml((a.name || "?").slice(0, 1)) + "</span>";
+        var lastSpot = r.ai === (day.attractions || []).length - 1;
 
         return leg + '<article class="' + cls + '" tabindex="0" data-day="' + day.index +
           '" data-idx="' + r.ai + '">' +
+          '<span class="dp-grip" aria-hidden="true" title="拖动调整顺序">' + gripGlyph() + "</span>" +
           (multi ? '<i class="tick' + (S.multi.pick[pickKey] ? " on" : "") + '">✓</i>' : "") +
           thumb +
-          '<div class="row-main"><div class="row-title"><b>' + escapeHtml(a.name) + "</b>" +
-            badgeOf(a, sets) + "</div>" +
-          '<div class="row-sub"><span class="row-time">' + escapeHtml(timeRange) + "</span> · " +
-            escapeHtml(bits.join(" · ")) + "</div></div>" +
-          '<button class="row-more" data-more="' + day.index + ":" + r.ai + '" aria-label="更多">⋯</button>' +
-          "</article>";
+          '<div class="row-main">' +
+            '<div class="row-line1"><span class="row-cat" style="--c:' + cat.color + '">' +
+              svgIcon(cat.d, 11) + '</span><b class="row-name">' + escapeHtml(a.name) + "</b></div>" +
+            '<div class="row-sub"><span class="dp-pill">' + clockGlyph() + escapeHtml(timeRange) + "</span>" +
+              (a.address ? '<span class="row-desc">' + escapeHtml(a.address) + "</span>" : "") + "</div>" +
+            (pills.length ? '<div class="row-pills">' + pills.join("") + "</div>" : "") +
+          "</div>" +
+          '<div class="row-acts">' +
+            '<div class="dp-reorder">' +
+              '<button data-nudge="' + day.index + ":" + r.ai + ':-1"' + (r.ai === 0 ? " disabled" : "") +
+                ' title="上移" aria-label="上移">' + chevGlyph(1) + "</button>" +
+              '<button data-nudge="' + day.index + ":" + r.ai + ':1"' + (lastSpot ? " disabled" : "") +
+                ' title="下移" aria-label="下移">' + chevGlyph(0) + "</button>" +
+            "</div>" +
+            '<button class="dp-round" data-info="' + day.index + ":" + r.ai +
+              '" title="地点详情" aria-label="地点详情">' + infoGlyph() + "</button>" +
+            '<button class="row-more" data-more="' + day.index + ":" + r.ai +
+              '" aria-label="更多">⋯</button>' +
+          "</div></article>";
       }).join("");
 
       var collapsed = S.collapsedDays[day.index] ? " collapsed" : "";
@@ -418,9 +430,44 @@
       : '<rect x="4" y="5" width="16" height="11" rx="2.5"/><path d="M4 11h16M7 19v-2M17 19v-2"/>';
     return svgIcon(p, 12);
   }
-  function mealGlyph(slot) {
-    if (/早/.test(slot || "")) { return svgIcon('<path d="M6 3v8M9 3v8M7.5 11v10M17 3c-1.5 2-2 4-2 6s.5 2 2 2v10"/>', 13); }
-    return svgIcon(ICON_FORK, 13);
+  /* 行上的小图标：抓手、时间、上/下移、换一家、详情 */
+  function gripGlyph() {
+    var d = "";
+    [[9, 6], [15, 6], [9, 12], [15, 12], [9, 18], [15, 18]].forEach(function (p) {
+      d += '<circle cx="' + p[0] + '" cy="' + p[1] + '" r="1.4"/>';
+    });
+    return '<svg viewBox="0 0 24 24" width="13" height="13" fill="currentColor">' + d + "</svg>";
+  }
+  function chevGlyph(up) {
+    return svgIcon(up ? '<path d="M6 14.5l6-6 6 6"/>' : '<path d="M6 9.5l6 6 6-6"/>', 13);
+  }
+  function clockGlyph() {
+    return svgIcon('<circle cx="12" cy="12" r="8.2"/><path d="M12 7.6V12l2.8 1.8"/>', 10);
+  }
+  function swapGlyph() {
+    return svgIcon('<path d="M4 9h12l-2.6-2.6M20 15H8l2.6 2.6"/>', 12);
+  }
+  function infoGlyph() {
+    return svgIcon('<circle cx="12" cy="12" r="8.5"/><path d="M12 11v5.2M12 7.8h.01"/>', 12);
+  }
+
+  /* 把高德那串「风景名胜;公园」落到我们自己的分类色上，行首才有对的小图标 */
+  function catMeta(a) {
+    var t = String((a && (a.category || a.slot)) || "");
+    var key = /餐|美食|小吃|烧烤|火锅|夜市/.test(t) ? "restaurant"
+      : /咖啡/.test(t) ? "cafe"
+        : /酒吧|酒馆/.test(t) ? "bar"
+          : /住宿|酒店|民宿|客栈|公寓/.test(t) ? "hotel"
+            : /博物馆|展览|美术馆|科技馆|纪念馆/.test(t) ? "museum"
+              : /公园|自然|湿地|森林|湖|海|山|瀑布|沙滩/.test(t) ? "nature"
+                : /超市|购物|市场|商场|便利店/.test(t) ? "grocery"
+                  : /娱乐|游乐|影|剧场|演出/.test(t) ? "activity"
+                    : /面包|烘焙|甜品|蛋糕/.test(t) ? "bakery"
+                      : "sights";
+    for (var i = 0; i < CATS.length; i++) {
+      if (CATS[i].key === key) { return CATS[i]; }
+    }
+    return CATS[0];
   }
 
   function renderCost() {
@@ -438,33 +485,6 @@
       "<span>住宿 ¥" + (s.hotel_cost || 0) + "</span>" +
       "<span>餐饮 ¥" + (s.food_cost || 0) + "</span>" +
       "<span>交通 ¥" + (s.transport_cost || 0) + "</span></div>";
-  }
-
-  function renderChangeBar() {
-    var bar = $("change-bar");
-    var c = S.change;
-    if (!c || !c.items) { bar.hidden = true; return; }
-    var n = c.items.counts || {};
-    var parts = [];
-    if (n.added) { parts.push("新增 " + n.added); }
-    if (n.removed) { parts.push("移除 " + n.removed); }
-    if (n.moved) { parts.push("换天 " + n.moved); }
-    if (n.retimed) { parts.push("时刻变 " + n.retimed); }
-    var removed = (c.items.removed || []).map(function (x) { return x.name; });
-    var skipped = c.skipped || [];
-    if (!parts.length && !c.message) { bar.hidden = true; return; }
-    bar.hidden = false;
-    bar.innerHTML = '<span class="cb-dot"></span><div class="cb-txt"><b>本次改动</b>　' +
-      escapeHtml(parts.join(" · ") || "已更新") +
-      (removed.length ? '<small>移除：<span class="removed">' + escapeHtml(removed.join("、")) + "</span></small>" : "") +
-      (skipped.length ? "<small>没排上：" + escapeHtml(skipped.map(function (x) {
-        return x.name + "（" + x.reason + "）";
-      }).join("、")) + "</small>" : "") +
-      (c.message ? "<small>" + escapeHtml(c.message) + "</small>" : "") +
-      '</div><button class="cb-btn" id="cb-undo">撤销</button>' +
-      '<button class="cb-btn" id="cb-close">✕</button>';
-    $("cb-undo").addEventListener("click", undo);
-    $("cb-close").addEventListener("click", function () { S.change = null; renderChangeBar(); renderDays(); });
   }
 
   /* ---------------- 地图 ---------------- */
@@ -1007,7 +1027,7 @@
     if (S.hist.length > 20) { S.hist.shift(); }
   }
 
-  function edit(fn) {
+  function edit(fn, immediate) {
     if (!S.plan) { return; }
     pushHist();
     fn();
@@ -1015,7 +1035,18 @@
     renderAll();
     setSaveState("未保存");
     clearTimeout(S.saveTimer);
-    S.saveTimer = setTimeout(saveNow, 700);
+    // 调顺序这类操作，列表是按时刻排的，得立刻让服务端重算并把新时刻贴回来，
+    // 等 700ms 防抖会让用户以为「拖了没反应」
+    if (immediate) { saveNow(); } else { S.saveTimer = setTimeout(saveNow, 700); }
+  }
+
+  /* 位置换了但时刻还是旧的：列表按时刻排序，不先对调时段就会「看起来没动」。
+     这只是过渡显示，服务端 recompute 回来会盖成精确时刻。 */
+  function swapSlots(x, y) {
+    var tx = [x.arrival, x.departure, x.time];
+    var ty = [y.arrival, y.departure, y.time];
+    x.arrival = ty[0]; x.departure = ty[1]; x.time = ty[2] || ty[0];
+    y.arrival = tx[0]; y.departure = tx[1]; y.time = tx[2] || tx[0];
   }
 
   function saveNow() {
@@ -1076,8 +1107,11 @@
       if (+fromDay === +toDay && fromIdx < toIdx) { toIdx -= 1; }
       toIdx = Math.max(0, Math.min(toIdx, dst.attractions.length));
       dst.attractions.splice(toIdx, 0, item);
+      // 拖到谁前面就先占谁的时段，排序立刻反映新位置
+      var anchor = dst.attractions[toIdx + 1] || dst.attractions[toIdx - 1];
+      if (anchor) { swapSlots(item, anchor); }
       S.sel = { day: +toDay, idx: toIdx };
-    });
+    }, true);
   }
 
   function delSpot(dayIdx, idx) {
@@ -1087,6 +1121,21 @@
       day.attractions.splice(idx, 1);
       S.sel = null;
     });
+  }
+
+  /* 行上的上/下箭头：只在本天内部换位置。位置就是顺序，时刻交给 recompute 重推 */
+  function nudgeSpot(dayIdx, idx, delta) {
+    var day = dayOf(dayIdx);
+    if (!day) { return; }
+    var arr = day.attractions || [];
+    var to = idx + delta;
+    if (to < 0 || to >= arr.length) { return; }
+    edit(function () {
+      var a = arr[idx], b = arr[to];
+      arr[to] = a; arr[idx] = b;
+      swapSlots(a, b);
+      S.sel = { day: +dayIdx, idx: to };
+    }, true);
   }
 
   function dayOf(idx) {
@@ -1907,11 +1956,7 @@
       if (it.act === "up" || it.act === "down") {
         if (it.act === "up" && idx === 0) { return; }
         if (it.act === "down" && idx >= arr.length - 1) { return; }
-        edit(function () {
-          var target = it.act === "up" ? idx - 1 : idx + 1;
-          arr.splice(target, 0, arr.splice(idx, 1)[0]);
-          S.sel = { day: +dayIdx, idx: target };
-        });
+        nudgeSpot(dayIdx, idx, it.act === "up" ? -1 : 1);
       } else if (it.act === "day") {
         edit(function () {
           var dst = dayOf(it.to);
@@ -2774,6 +2819,38 @@
       // 拖完天头浏览器还会补一个 click，会把地图 focus 掉，这里吃掉
       if (S.justDragged) { S.justDragged = false; return; }
 
+      var nudge = e.target.closest("[data-nudge]");
+      if (nudge) {
+        var nb = nudge.dataset.nudge.split(":");
+        nudgeSpot(+nb[0], +nb[1], +nb[2]);
+        return;
+      }
+
+      var infoBtn = e.target.closest("[data-info]");
+      if (infoBtn) {
+        var ib = infoBtn.dataset.info.split(":");
+        var ia = spotOf(+ib[0], +ib[1]);
+        if (ia) { select(+ib[0], +ib[1]); openPlaceDetail(spotAsPoi(ia)); }
+        return;
+      }
+
+      var swapBtn = e.target.closest("[data-swap]");
+      if (swapBtn) {
+        var sb = swapBtn.dataset.swap.split(":");
+        openMealSwap(+sb[0], +sb[1]);
+        return;
+      }
+
+      var focusBtn = e.target.closest("[data-focus]");
+      if (focusBtn) {
+        var fd = dayOf(+focusBtn.dataset.focus.split(":")[0]);
+        var fi = +focusBtn.dataset.focus.split(":")[1];
+        var fm = fd && (fd.meals || [])[fi];
+        if (fm && fm.lng != null && S.map) { S.map.setView([fm.lat, fm.lng], 16); }
+        else { toast("这家没有坐标，换一家试试"); }
+        return;
+      }
+
       var mealBtn = e.target.closest("[data-meal]");
       if (mealBtn) {
         var mp = mealBtn.dataset.meal.split(":");
@@ -2828,7 +2905,7 @@
     body.addEventListener("keydown", function (e) {
       if (e.key !== "Enter" && e.key !== " ") { return; }
       var spot = e.target.closest(".spot");
-      if (!spot) { return; }
+      if (!spot || e.target !== spot) { return; }
       e.preventDefault();
       select(+spot.dataset.day, +spot.dataset.idx, true);
     });

@@ -330,9 +330,13 @@ def _meal_row(kind, clock, label, poi, fallback_name):
         return {"type": kind, "time": schedule.hm(clock), "slot": label,
                 "name": poi["name"], "cost": int(poi.get("cost") or MEAL_PRICE[kind]),
                 "address": poi.get("address") or "",
+                # 左栏那行要跟景点一样有张圆头像，没图就退回一个餐叉图标
+                "photos": (poi.get("photos") or [])[:3],
+                "rating": poi.get("rating"),
                 "lng": poi.get("lng"), "lat": poi.get("lat")}
     return {"type": kind, "time": schedule.hm(clock), "slot": label, "name": fallback_name,
-            "cost": MEAL_PRICE[kind], "address": "", "lng": None, "lat": None}
+            "cost": MEAL_PRICE[kind], "address": "", "photos": [], "rating": None,
+            "lng": None, "lat": None}
 
 
 
