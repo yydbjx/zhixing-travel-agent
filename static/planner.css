@@ -746,7 +746,11 @@ html[data-theme="dark"] .bulkbar button.done { color: #201509; }
 html[data-theme="dark"] .tick.on { color: #201509; }
 .prow.picking, .spot.picking { padding-left: 26px; position: relative; cursor: pointer; }
 .prow.picked, .spot.picked { border-color: var(--accent); background: var(--accent-soft); }
-body.multi .prow .acts, body.multi .spot .more { display: none; }
+/* 多选态：勾选框占住左边，抓手和行内操作都不该再出现 */
+body.multi .prow .acts,
+body.multi .spot .row-acts,
+body.multi .meal-row .row-acts,
+body.multi .spot .dp-grip { display: none; }
 .ph-icon.on { background: var(--accent-soft); border-color: var(--accent); color: var(--accent-2); }
 
 /* ---------- 天数：拖拽重排 / 加一天 / 备注 ---------- */
