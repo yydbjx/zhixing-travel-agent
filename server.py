@@ -87,6 +87,13 @@ def _trip_digest(plan, edit_token=None):
     return "\n".join(lines)
 
 
+class ClientGone(Exception):
+    """浏览器刷新/关页时连接先断，响应写不出去。它不是服务端故障，不该报 500。"""
+
+
+_GONE = (BrokenPipeError, ConnectionResetError, ConnectionAbortedError)
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "Zhixing/" + config.APP_VERSION
     protocol_version = "HTTP/1.1"
@@ -100,16 +107,21 @@ class Handler(BaseHTTPRequestHandler):
             body = json.dumps(body, ensure_ascii=False)
         if isinstance(body, str):
             body = body.encode("utf-8")
-        self.send_response(code)
-        self.send_header("Content-Type", content_type)
-        self.send_header("Content-Length", str(len(body)))
-        self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("Cache-Control", "no-store" if content_type.startswith("application/json") else "no-cache")
-        for k, v in (extra_headers or {}).items():
-            self.send_header(k, v)
-        self.end_headers()
-        if self.command != "HEAD":
-            self.wfile.write(body)
+        try:
+            self.send_response(code)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Cache-Control", "no-store" if content_type.startswith("application/json") else "no-cache")
+            for k, v in (extra_headers or {}).items():
+                self.send_header(k, v)
+            self.end_headers()
+            if self.command != "HEAD":
+                self.wfile.write(body)
+        except _GONE as exc:
+            # 写不出去就彻底收工：不再走 500 分支（那条路会再写一次，然后再炸）
+            self.close_connection = True
+            raise ClientGone() from exc
 
     def _json(self, obj, code=200, headers=None):
         self._send(code, obj, extra_headers=headers)
@@ -141,36 +153,34 @@ class Handler(BaseHTTPRequestHandler):
         return db.user_by_token(self._token())
 
     # ---------------- 路由 ----------------
-    def do_GET(self):
+    def _handle(self, method):
         try:
-            self._route("GET")
+            self._route(method)
+        except ClientGone:
+            pass  # 客户端先走了，安静收场
+        except _GONE:
+            self.close_connection = True
         except Exception:  # noqa: BLE001
             traceback.print_exc()
-            self._error(500, "服务端异常")
+            try:
+                self._error(500, "服务端异常")
+            except (ClientGone,) + _GONE:
+                self.close_connection = True
+
+    def do_GET(self):
+        self._handle("GET")
 
     def do_POST(self):
-        try:
-            self._route("POST")
-        except Exception:  # noqa: BLE001
-            traceback.print_exc()
-            self._error(500, "服务端异常")
+        self._handle("POST")
 
     def do_DELETE(self):
-        try:
-            self._route("DELETE")
-        except Exception:  # noqa: BLE001
-            traceback.print_exc()
-            self._error(500, "服务端异常")
+        self._handle("DELETE")
 
     def do_PATCH(self):
-        try:
-            self._route("PATCH")
-        except Exception:  # noqa: BLE001
-            traceback.print_exc()
-            self._error(500, "服务端异常")
+        self._handle("PATCH")
 
     def do_HEAD(self):
-        self.do_GET()
+        self._handle("GET")
 
     def _route(self, method):
         path = unquote(urlparse(self.path).path)
@@ -766,21 +776,39 @@ class Handler(BaseHTTPRequestHandler):
                 lines.append("</details>")
             lines.append("")
         body = "\n".join(lines)
-        self.send_response(200)
-        self.send_header("Content-Type", "text/markdown; charset=utf-8")
         data = body.encode("utf-8")
-        self.send_header("Content-Length", str(len(data)))
-        self.send_header("Content-Disposition", 'attachment; filename="zhixing-session-%d.md"' % sid)
-        self.end_headers()
-        self.wfile.write(data)
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/markdown; charset=utf-8")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Content-Disposition", 'attachment; filename="zhixing-session-%d.md"' % sid)
+            self.end_headers()
+            self.wfile.write(data)
+        except _GONE as exc:
+            self.close_connection = True
+            raise ClientGone() from exc
+
+
+class Server(ThreadingHTTPServer):
+    """线程版 HTTP 服务，唯一定制点：客户端断连不要当事故打出来。
+
+    浏览器刷新、切页、关标签都会直接 RST 连接。这时读请求行/写响应都会抛
+    ConnectionResetError，但它不是服务端故障——默认 handle_error 会甩一整段
+    traceback，把日志淹掉，排查真问题时反倒看不见。
+    """
+    daemon_threads = True
+
+    def handle_error(self, request, client_address):
+        if isinstance(sys.exc_info()[1], (ClientGone,) + _GONE):
+            return
+        super().handle_error(request, client_address)
 
 
 def main():
     os.makedirs(config.DATA_DIR, exist_ok=True)
     db._connect()  # noqa: SLF001  建表
     _ensure_demo_user()
-    srv = ThreadingHTTPServer((config.BIND, config.PORT), Handler)
-    srv.daemon_threads = True
+    srv = Server((config.BIND, config.PORT), Handler)
     print("=" * 52)
     print(" %s  v%s" % (config.APP_NAME, config.APP_VERSION))
     print(" 地址: http://%s:%d" % ("127.0.0.1" if config.BIND == "0.0.0.0" else config.BIND, config.PORT))
