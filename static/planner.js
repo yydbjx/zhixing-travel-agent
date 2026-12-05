@@ -678,7 +678,6 @@
     btn.classList.toggle("on", on);
     btn.setAttribute("aria-pressed", on ? "true" : "false");
     btn.title = on ? "收起整趟路线" : "显示整趟行程";
-    $("trip-hide").hidden = !on;
     $("trip-card").hidden = !on;
     if (on) { renderTripCard(); drawWholeTrip(); }
     else if (S.wholeLayer) { S.wholeLayer.clearLayers(); }
@@ -3470,7 +3469,6 @@
     $("scope-chip").addEventListener("click", function () { setScope(null); });
 
     $("trip-btn").addEventListener("click", function () { setWholeTrip(!S.wholeTrip); });
-    $("trip-hide").addEventListener("click", function () { setWholeTrip(false); });
 
     $("btn-routes").addEventListener("click", function () {
       S.routesOn = !S.routesOn;

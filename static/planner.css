@@ -382,15 +382,9 @@ html[data-theme="dark"] .map-legend { background: rgba(18, 27, 45, .92); }
 }
 .trip-btn:hover { color: var(--accent-2); border-color: var(--accent); }
 .trip-btn.on { background: var(--accent); border-color: var(--accent); color: #fff; }
-.trip-hide {
-  height: 40px; padding: 0 15px; border-radius: 999px; border: 1px solid var(--line);
-  background: var(--panel); color: var(--text); font-size: 12.5px; font-weight: 600;
-  box-shadow: 0 10px 26px var(--shadow);
-}
-.trip-hide:hover { border-color: var(--accent); color: var(--accent-2); }
-.trip-hide[hidden], .trip-btn[hidden] { display: none; }
+.trip-btn[hidden] { display: none; }
 .trip-card {
-  position: absolute; bottom: 76px; z-index: 430; width: 264px;
+  position: absolute; bottom: 112px; z-index: 430; width: 264px;
   padding: 10px 12px; border-radius: 14px; background: var(--panel);
   border: 1px solid var(--line); box-shadow: 0 16px 40px var(--shadow);
   font-size: 12px; max-height: 46vh; overflow: auto;
@@ -689,7 +683,7 @@ html[data-theme="dark"] .cmp-col:hover .cmp-use { color: #201509; }
 
 @media (max-width: 900px) {
   .trip-ctl { right: 14px !important; bottom: 104px; }
-  .trip-card { right: 14px !important; bottom: 160px; }
+  .trip-card { right: 14px !important; bottom: 210px; }
   .panel-tab { display: none; }
   /* 窄屏靠标签页切面板：面板铺满，桌面的收起状态一律失效；
      底部让出胶囊 + 标签栏，否则底部预算条会被压住 */
