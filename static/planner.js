@@ -20,6 +20,7 @@
     busy: false, booted: false, drag: null, mobile: "days",
     wLeft: 344, wRight: 320, lc: false, rc: false, collapsedDays: {},
     multi: { on: false, side: null, pick: {} }, press: null, justDragged: false,
+    cats: {}, catsFetched: {},
     addDay: 1
   };
 
@@ -203,6 +204,7 @@
     renderCost();
     renderPool();
     renderBulks();
+    renderCats();
     renderChangeBar();
     if (ok) { mapPaint(fit); } else { mapClear(); }
   }
@@ -344,11 +346,7 @@
       '<div class="cost-parts"><span>门票 ¥' + (s.ticket_cost || 0) + "</span>" +
       "<span>住宿 ¥" + (s.hotel_cost || 0) + "</span>" +
       "<span>餐饮 ¥" + (s.food_cost || 0) + "</span>" +
-      "<span>交通 ¥" + (s.transport_cost || 0) + "</span></div>" +
-      '<div class="tmodes">' + ["步行", "公交", "自驾"].map(function (m) {
-        var cur = ((S.plan.days || [])[0] || {}).transportation || "公交";
-        return '<button class="tmode' + (m === cur ? " on" : "") + '" data-tmode="' + m + '">' + m + "</button>";
-      }).join("") + "</div>";
+      "<span>交通 ¥" + (s.transport_cost || 0) + "</span></div>";
   }
 
   function renderChangeBar() {
@@ -382,6 +380,7 @@
   function initMap() {
     if (typeof L === "undefined") { return; }
     S.map = L.map("map", { zoomControl: false, attributionControl: true }).setView([30, 112], 4);
+    S.map.on("movestart zoomstart", hideHoverCard);
     L.tileLayer("https://webrd0{s}.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=8&x={x}&y={y}&z={z}",
       { subdomains: "1234", maxZoom: 18, attribution: "© 高德地图" }).addTo(S.map);
     S.layer = L.layerGroup().addTo(S.map);
@@ -415,6 +414,9 @@
           })
         }).addTo(S.layer);
         marker.on("click", function () { select(day.index, ai, true); });
+        marker.on("mouseover", function (ev) { showHoverCard(a, ev.originalEvent); });
+        marker.on("mousemove", function (ev) { placeHoverCard(ev.originalEvent.clientX, ev.originalEvent.clientY); });
+        marker.on("mouseout", hideHoverCard);
         S.markers[day.index + ":" + ai] = marker;
         pts.push(ll);
         bounds.push(ll);
@@ -491,6 +493,122 @@
     paintSelection();
   }
 
+  /* ---------------- 标记悬停卡（跟随光标，不接指针） ---------------- */
+  function hoverHtml(a) {
+    var photo = (a.photos || [])[0];
+    var cat = ((a.category || "").split(";").filter(Boolean).pop()) || "";
+    var thumb = photo
+      ? '<img src="' + escapeHtml(photo) + '" alt="" onerror="this.style.display=\'none\'">'
+      : '<span class="hc-ph"></span>';
+    return thumb +
+      '<div class="hc-body">' +
+      '<div class="hc-name"><b>' + escapeHtml(a.name || "") + "</b>" +
+      (a.rating ? '<span class="hc-star">★ ' + a.rating + "</span>" : "") + "</div>" +
+      (cat ? '<span class="hc-cat">' + escapeHtml(cat) + "</span>" : "") +
+      (a.address ? '<span class="hc-addr">' + escapeHtml(a.address) + "</span>" : "") +
+      "</div>";
+  }
+
+  function placeHoverCard(x, y) {
+    var el = $("hover-card");
+    if (!el) { return; }
+    var w = el.offsetWidth || 240;
+    var h = el.offsetHeight || 60;
+    var left = x + 16;
+    var top = y - h / 2;
+    if (left + w > window.innerWidth - 12) { left = x - w - 16; }
+    top = Math.max(12, Math.min(top, window.innerHeight - h - 12));
+    el.style.left = Math.max(12, left) + "px";
+    el.style.top = top + "px";
+  }
+
+  function showHoverCard(spot, ev) {
+    var el = $("hover-card");
+    if (!el || !spot) { return; }
+    el.innerHTML = hoverHtml(spot);
+    el.hidden = false;
+    placeHoverCard(ev.clientX, ev.clientY);
+  }
+
+  function hideHoverCard() {
+    var el = $("hover-card");
+    if (el) { el.hidden = true; }
+  }
+
+  /* ---------------- 地图顶部：地点分类 ---------------- */
+  var CATS = [
+    { key: "restaurant", label: "餐厅", kw: "餐厅", color: "#EF4444",
+      d: '<path d="M5 3v8M8 3v8M6.5 11v10M17 3c-1.5 2-2 4-2 6s.5 2 2 2v10"/>' },
+    { key: "cafe", label: "咖啡", kw: "咖啡", color: "#B45309",
+      d: '<path d="M4 8h13v6a5 5 0 0 1-5 5H9a5 5 0 0 1-5-5z"/><path d="M17 9h2a2.5 2.5 0 0 1 0 5h-2"/><path d="M4 21h13"/>' },
+    { key: "bar", label: "酒吧", kw: "酒吧", color: "#A855F7",
+      d: '<path d="M7 3h10l-5 9z"/><path d="M12 12v7"/><path d="M8 21h8"/>' },
+    { key: "hotel", label: "住宿", kw: "酒店", color: "#2E6E8E",
+      d: '<path d="M3 19v-9M3 12h18v7M21 19v-7a3 3 0 0 0-3-3h-7v3"/><circle cx="7.5" cy="9.5" r="2"/>' },
+    { key: "sights", label: "景点", kw: "景点", color: "#EC4899",
+      d: '<rect x="3" y="7" width="18" height="13" rx="2.5"/><circle cx="12" cy="13.5" r="3.2"/><path d="M8 7l1.6-2.4h4.8L16 7"/>' },
+    { key: "museum", label: "博物馆", kw: "博物馆", color: "#6366F1",
+      d: '<path d="M3 9l9-5 9 5z"/><path d="M5 9v7M9.5 9v7M14.5 9v7M19 9v7"/><path d="M3 20h18"/>' },
+    { key: "nature", label: "自然", kw: "公园", color: "#16A34A",
+      d: '<path d="M12 3l5 7h-3l4 6H6l4-6H7z"/><path d="M12 16v5"/>' },
+    { key: "activity", label: "活动", kw: "娱乐", color: "#F59E0B",
+      d: '<path d="M4 8a3 3 0 0 1 3-3h10a3 3 0 0 1 2.9 3.7l-1.2 7A3 3 0 0 1 15.8 18H8.2a3 3 0 0 1-2.9-2.3L4.1 8.7"/><path d="M8 10.5v3M6.5 12h3M15 11h.01M17.5 13h.01"/>' },
+    { key: "bakery", label: "烘焙", kw: "面包", color: "#D97706",
+      d: '<path d="M4 15a5 5 0 0 1 2-4c1-3 4-5 7-4.5s5 3.5 5 7.5l-2 4H7z"/><path d="M9 8.5l1 3M13 8l1 3"/>' },
+    { key: "grocery", label: "超市", kw: "超市", color: "#0D9488",
+      d: '<path d="M4 9h16l-1.6 9.4a2 2 0 0 1-2 1.6H7.6a2 2 0 0 1-2-1.6z"/><path d="M8.5 9l3-6M15.5 9l-3-6"/>' }
+  ];
+
+  function catKeyOf(p) {
+    var t = ((p && p.type) || "") + "|" + ((p && p.name) || "") + "|" + ((p && p.keytag) || "");
+    if (/咖啡|茶饮|奶茶|茶馆/.test(t)) { return "cafe"; }
+    if (/面包|烘焙|蛋糕/.test(t)) { return "bakery"; }
+    if (/酒吧|酒馆|清吧/.test(t)) { return "bar"; }
+    if (/住宿|酒店|宾馆|民宿|旅馆/.test(t)) { return "hotel"; }
+    if (/超市|便利店|商场/.test(t)) { return "grocery"; }
+    if (/博物馆|展览馆|美术馆|纪念馆/.test(t)) { return "museum"; }
+    if (/公园|湿地|森林|湖泊|山|自然/.test(t)) { return "nature"; }
+    if (/影院|剧场|娱乐|游乐|KTV|演出/.test(t)) { return "activity"; }
+    if (/餐饮|餐厅|美食|小吃|饭店|酒楼|火锅/.test(t)) { return "restaurant"; }
+    if (/风景|景点|古迹|寺|庙|故居|古城|遗址/.test(t)) { return "sights"; }
+    return "other";
+  }
+
+  function activeCats() { return Object.keys(S.cats); }
+
+  function renderCats() {
+    var box = $("poi-cats");
+    if (!box) { return; }
+    box.innerHTML = CATS.map(function (c) {
+      var on = !!S.cats[c.key];
+      return '<button class="poi-cat' + (on ? " on" : "") + '" data-cat="' + c.key + '"' +
+        ' aria-pressed="' + (on ? "true" : "false") + '" title="' + c.label + '"' +
+        (on ? ' style="background:' + c.color + '"' : "") + ">" +
+        '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"' +
+        ' stroke-linecap="round" stroke-linejoin="round">' + c.d + "</svg>" +
+        '<span class="cat-tip">' + c.label + "</span></button>";
+    }).join("");
+  }
+
+  function toggleCat(key) {
+    if (S.cats[key]) { delete S.cats[key]; } else { S.cats[key] = 1; }
+    renderCats();
+    renderPool();
+    var c = CATS.filter(function (x) { return x.key === key; })[0];
+    if (S.cats[key] && c && !S.catsFetched[key] && hasPlan()) {
+      S.catsFetched[key] = 1;
+      searchPlaces(S.plan.destination, c.kw, 10).then(function (items) {
+        var seen = {};
+        S.pool.forEach(function (p) { seen[p.name] = 1; });
+        var added = 0;
+        items.forEach(function (p) {
+          if (p.name && !seen[p.name]) { seen[p.name] = 1; S.pool.push(p); added += 1; }
+        });
+        if (added) { renderPool(); }
+      }).catch(function () { /* 搜不到就只用现有的池子 */ });
+    }
+  }
+
   /* ---------------- 右栏：地点池 ---------------- */
   function isFood(p) {
     var t = (p.type || "") + (p.name || "");
@@ -527,6 +645,8 @@
       if (S.show === "unplanned" && at) { return false; }
       if (S.show === "planned" && !at) { return false; }
       if (S.cat !== "all" && catOf(p) !== S.cat) { return false; }
+      var on = activeCats();
+      if (on.length && on.indexOf(catKeyOf(p)) < 0) { return false; }
       if (S.minRate && (p.rating || 0) < S.minRate) { return false; }
       if (q && (p.name || "").toLowerCase().indexOf(q) < 0 && (p.address || "").toLowerCase().indexOf(q) < 0) { return false; }
       return true;
@@ -751,82 +871,150 @@
   }
 
   /* ---------------- 拖拽 ---------------- */
-  /* ---------------- 住宿与交通（用户自定义） ---------------- */
+  /* ---------------- 住宿与交通：按预订条目的方式编辑 ---------------- */
   function hotelOf() { return (S.plan && S.plan.hotel) || {}; }
   function travelOf() { return (S.plan && S.plan.travel) || {}; }
+  function legOf(key) { return travelOf()[key] || {}; }
+  function money(n) { return "¥" + Math.round(Number(n) || 0).toLocaleString("zh-CN"); }
 
-  function money(n) {
-    return "¥" + (Math.round(n || 0)).toLocaleString("zh-CN");
+  function nightsOf() { return Math.max(0, (S.plan.days || []).length - 1); }
+
+  function legSummary(l, kind) {
+    if (!l || !(l.arrive || l.depart || l.code)) {
+      return kind === "in" ? "还没填去程" : "还没填返程";
+    }
+    var when = kind === "in" ? l.arrive : l.depart;
+    var date = kind === "in" ? l.arrive_date : l.depart_date;
+    // 标题已经写了方式和班次，这里只说「几号、几点、从哪到哪」
+    var bits = [
+      date ? md(date) : "",
+      when ? (kind === "in" ? when + " 到" : when + " 发") : "",
+      [l.from, l.to].filter(Boolean).join("→")
+    ].filter(Boolean);
+    if (l.seat) { bits.push(l.seat); }
+    return bits.join(" · ");
+  }
+
+  function staySummary(h) {
+    if (!h.name) { return "还没选住宿"; }
+    var bits = [];
+    if (h.check_in && h.check_out) { bits.push(md(h.check_in) + " 入住 · " + md(h.check_out) + " 退房"); }
+    else { bits.push(nightsOf() + " 晚"); }
+    if (h.price_per_night) { bits.push(money(h.price_per_night) + "/晚 · 合计 " + money(Number(h.price_per_night) * nightsOf())); }
+    if (h.confirm) { bits.push("确认号 " + h.confirm); }
+    return bits.join(" · ");
   }
 
   function tripBlockHtml() {
     var h = hotelOf();
     var t = travelOf();
-    var nights = Math.max(0, (S.plan.days || []).length - 1);
-    var price = Number(h.price_per_night) || 0;
-
-    var stayTitle = h.name ? h.name : "还没选住宿";
-    var stayMeta = price
-      ? money(price) + "/晚 · " + nights + " 晚 · 合计 " + money(price * nights)
-      : "价格未填，住宿费按 0 计";
-
-    var inLeg = t.in || {}, outLeg = t.out || {};
-    function legLine(l, kind) {
-      var filled = l && (l.arrive || l.depart || l.code);
-      if (!filled) { return kind === "in" ? "还没填去程" : "还没填返程"; }
-      var head = kind === "in" ? (l.arrive || "") + " 到" : (l.depart || "") + " 发";
-      var bits = [l.mode, l.code, l.from && l.to ? l.from + "→" + l.to : ""].filter(Boolean);
-      return (head ? head + " · " : "") + bits.join(" ");
-    }
-
-    return '<div class="trip-block">' +
-      '<button class="tb-row" data-edit="stay">' +
-      '<span class="tb-ico">住</span>' +
-      '<span class="tb-main"><b>' + escapeHtml(stayTitle) + "</b>" +
-      "<small>" + escapeHtml(stayMeta) + "</small></span>" +
-      '<span class="tb-edit">改</span></button>' +
-      '<button class="tb-row" data-edit="travel">' +
-      '<span class="tb-ico">行</span>' +
-      '<span class="tb-main"><b>' + escapeHtml(legLine(inLeg, "in")) + "</b>" +
-      "<small>" + escapeHtml(legLine(outLeg, "out")) + "</small></span>" +
-      '<span class="tb-edit">改</span></button>' +
+    var rows = [
+      { key: "stay", ico: "住", title: h.name || "还没选住宿", sub: staySummary(h) },
+      { key: "in", ico: "去", title: legTitle(legOf("in"), "in"), sub: legSummary(legOf("in"), "in") },
+      { key: "out", ico: "返", title: legTitle(legOf("out"), "out"), sub: legSummary(legOf("out"), "out") }
+    ];
+    return '<div class="trip-block">' + rows.map(function (r) {
+      return '<button class="tb-row" data-edit="' + r.key + '">' +
+        '<span class="tb-ico">' + r.ico + "</span>" +
+        '<span class="tb-main"><b>' + escapeHtml(r.title) + "</b>" +
+        "<small>" + escapeHtml(r.sub) + "</small></span>" +
+        '<span class="tb-edit">改</span></button>';
+    }).join("") +
+      '<div class="tb-local">市内交通 · <b>' + escapeHtml(t.local || localMode()) + "</b>" +
+      '<button class="tb-link" data-edit="local">改</button></div>' +
       "</div>";
   }
 
+  function legTitle(l, kind) {
+    if (!l || !(l.mode || l.code)) { return kind === "in" ? "去程" : "返程"; }
+    return (l.mode || "") + (l.code ? " " + l.code : "");
+  }
+
+  function localMode() {
+    var d0 = (S.plan && (S.plan.days || [])[0]) || {};
+    return (S.plan && S.plan.local_transport) || d0.transportation || "公交";
+  }
+
+  /* 表单里一个字段 */
+  function field(label, id, value, opts) {
+    opts = opts || {};
+    return '<label class="bk-field' + (opts.wide ? " wide" : "") + '"><span>' + label + "</span>" +
+      '<input id="' + id + '" type="' + (opts.type || "text") + '"' +
+      (opts.type === "number" ? ' min="0" step="1"' : "") +
+      ' value="' + escapeHtml(value == null ? "" : String(value)) + '"' +
+      ' placeholder="' + escapeHtml(opts.ph || "") + '"></label>';
+  }
+
+  function areaField(label, id, value, ph) {
+    return '<label class="bk-field wide"><span>' + label + "</span>" +
+      '<textarea id="' + id + '" rows="2" placeholder="' + escapeHtml(ph || "") + '">' +
+      escapeHtml(value || "") + "</textarea></label>";
+  }
+
+  function readForm(mask, ids) {
+    var out = {};
+    ids.forEach(function (id) {
+      var el = mask.querySelector("#" + id);
+      if (el) { out[id] = (el.value || "").trim(); }
+    });
+    return out;
+  }
+
+  /* ---------------- 住宿 ---------------- */
   function openStaySheet() {
     var h = hotelOf();
-    var mask = sheet("住宿", '<div class="set-form">' +
-      '<label>住哪儿<input id="stay-name" placeholder="酒店 / 民宿名称" value="' +
-        escapeHtml(h.name || "") + '"></label>' +
-      '<label>每晚价格（元）<input id="stay-price" type="number" min="0" step="10" value="' +
-        (Number(h.price_per_night) || 0) + '"></label>' +
-      '<div class="stay-search">' +
-        '<select id="stay-level"><option>经济</option><option>舒适</option><option>豪华</option></select>' +
-        '<button class="ghost" id="stay-go">搜附近的酒店</button>' +
+    var nights = nightsOf();
+    var mask = sheet("住宿", '<div class="bk">' +
+      '<div class="bk-grid">' +
+        field("酒店 / 民宿名称", "bk-stay-name", h.name, { ph: "如 泉州西街某民宿", wide: true }) +
+        field("地址", "bk-stay-addr", h.address, { ph: "详细地址（选点后自动填）", wide: true }) +
+        field("入住日期", "bk-stay-in", h.check_in || (S.plan.start_date || ""), { type: "date" }) +
+        field("退房日期", "bk-stay-out", h.check_out || "", { type: "date" }) +
+        field("每晚价格（元）", "bk-stay-price", Number(h.price_per_night) || "", { type: "number", ph: "450" }) +
+        field("房型 / 房号", "bk-stay-room", h.room, { ph: "大床房 / 1208" }) +
+        field("确认号", "bk-stay-confirm", h.confirm, { ph: "订单号" }) +
+        field("链接", "bk-stay-url", h.url, { ph: "https://" }) +
       "</div>" +
-      '<div class="stay-results" id="stay-results"></div>' +
-      '<p class="list-hint" style="text-align:left;padding:0">价格是你自己填的，不是实时房价；' +
-        "位置决定每天从哪儿出发，选一个搜索结果会自动带坐标。</p>" +
-      '<div class="row"><button class="primary" id="stay-save">保存</button></div>' +
+      areaField("备注", "bk-stay-note", h.note, "早餐、停车、入住时间等") +
+      '<div class="bk-search">' +
+        '<select id="bk-stay-level"><option>经济</option><option>舒适</option><option>豪华</option></select>' +
+        '<button class="bk-go" id="bk-stay-go">' +
+          '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor"' +
+          ' stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"></circle>' +
+          '<path d="M20 20l-3.5-3.5"></path></svg>搜附近酒店</button>' +
+      "</div>" +
+      '<div class="bk-results" id="bk-stay-results"></div>' +
+      '<p class="bk-hint" id="bk-stay-hint">价格是你自己填的，不是实时房价。位置决定每天从哪儿出发。</p>' +
+      '<div class="bk-foot"><button class="primary" id="bk-stay-save">保存</button>' +
+      '<button class="ghost danger" id="bk-stay-clear">清空住宿</button></div>' +
       "</div>");
 
-    if (h.level) { mask.querySelector("#stay-level").value = h.level; }
-
+    if (h.level) { mask.querySelector("#bk-stay-level").value = h.level; }
     var picked = { lng: h.lng, lat: h.lat, address: h.address || "" };
-    var results = mask.querySelector("#stay-results");
+    var results = mask.querySelector("#bk-stay-results");
+    var hint = mask.querySelector("#bk-stay-hint");
 
-    mask.querySelector("#stay-go").addEventListener("click", function () {
+    function syncHint() {
+      var price = Number(mask.querySelector("#bk-stay-price").value) || 0;
+      hint.textContent = price
+        ? "价格是你自己填的，不是实时房价。合计 " + money(price * nights) + "（" + nights + " 晚）。"
+        : "价格是你自己填的，不是实时房价。位置决定每天从哪儿出发。";
+    }
+    mask.querySelector("#bk-stay-price").addEventListener("input", syncHint);
+    syncHint();
+
+    mask.querySelector("#bk-stay-go").addEventListener("click", function () {
       results.innerHTML = '<div class="list-hint">正在搜…</div>';
       api("/api/mcp", { method: "POST", body: {
         jsonrpc: "2.0", id: 1, method: "tools/call",
         params: { name: "hotel.search", arguments: {
-          city: S.plan.destination, level: mask.querySelector("#stay-level").value, limit: 6
+          city: S.plan.destination, level: mask.querySelector("#bk-stay-level").value, limit: 6
         } }
       } }).then(function (r) {
         var items = ((r.result || {}).structuredContent || {}).items || [];
         if (!items.length) { results.innerHTML = '<div class="list-hint">没搜到，换个档次试试。</div>'; return; }
         results.innerHTML = items.map(function (it, i) {
-          return '<button class="stay-row" data-i="' + i + '"><b>' + escapeHtml(it.name) + "</b>" +
+          return '<button class="bk-row" data-i="' + i + '"><b>' + escapeHtml(it.name) + "</b>" +
             "<small>" + escapeHtml(it.address || "") + " · " + money(it.price_per_night) + "/晚" +
             (it.distance_km != null ? " · 距参考点 " + it.distance_km + "km" : "") + "</small></button>";
         }).join("");
@@ -837,96 +1025,172 @@
     });
 
     results.addEventListener("click", function (e) {
-      var row = e.target.closest(".stay-row");
+      var row = e.target.closest(".bk-row");
       if (!row) { return; }
       var it = (mask._items || [])[+row.dataset.i];
       if (!it) { return; }
-      mask.querySelector("#stay-name").value = it.name;
-      mask.querySelector("#stay-price").value = it.price_per_night;
+      mask.querySelector("#bk-stay-name").value = it.name;
+      mask.querySelector("#bk-stay-addr").value = it.address || "";
+      mask.querySelector("#bk-stay-price").value = it.price_per_night;
       picked = { lng: it.lng, lat: it.lat, address: it.address || "" };
-      results.querySelectorAll(".stay-row").forEach(function (r) { r.classList.toggle("on", r === row); });
+      results.querySelectorAll(".bk-row").forEach(function (r) { r.classList.toggle("on", r === row); });
+      syncHint();
     });
 
-    mask.querySelector("#stay-save").addEventListener("click", function () {
-      var name = mask.querySelector("#stay-name").value.trim();
-      var price = Math.max(0, Math.round(Number(mask.querySelector("#stay-price").value) || 0));
+    mask.querySelector("#bk-stay-save").addEventListener("click", function () {
+      var f = readForm(mask, ["bk-stay-name", "bk-stay-addr", "bk-stay-in", "bk-stay-out",
+        "bk-stay-price", "bk-stay-room", "bk-stay-confirm", "bk-stay-url", "bk-stay-note"]);
+      if (f["bk-stay-in"] && f["bk-stay-out"] && f["bk-stay-out"] <= f["bk-stay-in"]) {
+        toast("退房日期要晚于入住日期");
+        return;
+      }
+      var price = Math.max(0, Math.round(Number(f["bk-stay-price"]) || 0));
       edit(function () {
         S.plan.hotel = Object.assign({}, hotelOf(), {
-          name: name, price_per_night: price, level: mask.querySelector("#stay-level").value,
-          lng: picked.lng, lat: picked.lat, address: picked.address,
-          price_estimated: false
+          name: f["bk-stay-name"], address: f["bk-stay-addr"] || picked.address,
+          lng: picked.lng, lat: picked.lat,
+          check_in: f["bk-stay-in"], check_out: f["bk-stay-out"],
+          price_per_night: price, room: f["bk-stay-room"], confirm: f["bk-stay-confirm"],
+          url: f["bk-stay-url"], note: f["bk-stay-note"],
+          level: mask.querySelector("#bk-stay-level").value, price_estimated: false
         });
       });
       mask.remove();
-      toast("住宿已更新，住宿费和出发点正在重算");
+      toast("住宿已更新，预算与出发点正在重算");
+    });
+
+    mask.querySelector("#bk-stay-clear").addEventListener("click", function () {
+      edit(function () { S.plan.hotel = {}; });
+      mask.remove();
+      toast("已清空住宿");
     });
   }
 
-  var TRAVEL_MODES = ["高铁", "飞机", "自驾", "大巴", "其他"];
+  /* ---------------- 交通（去程 / 返程 / 市内） ---------------- */
+  var LEG_MODES = ["飞机", "高铁", "动车", "火车", "汽车", "大巴", "轮渡", "其他"];
+  var LOCAL_MODES = ["步行", "公交", "自驾"];
 
-  function openTravelSheet() {
-    var t = travelOf();
-    function legForm(key, title) {
-      var l = t[key] || {};
-      return '<div class="leg-form"><h5>' + title + "</h5>" +
-        '<div class="leg-grid">' +
-        '<label>方式<select data-leg="' + key + '" data-f="mode">' +
-          TRAVEL_MODES.map(function (m) {
-            return '<option' + (m === (l.mode || "高铁") ? " selected" : "") + ">" + m + "</option>";
-          }).join("") + "</select></label>" +
-        '<label>班次<input data-leg="' + key + '" data-f="code" value="' + escapeHtml(l.code || "") +
-          '" placeholder="G1609 / CZ3502"></label>' +
-        '<label>从<input data-leg="' + key + '" data-f="from" value="' + escapeHtml(l.from || "") +
-          '" placeholder="广州南"></label>' +
-        '<label>到<input data-leg="' + key + '" data-f="to" value="' + escapeHtml(l.to || "") +
-          '" placeholder="泉州"></label>' +
-        '<label>出发<input type="time" data-leg="' + key + '" data-f="depart" value="' +
-          escapeHtml(l.depart || "") + '"></label>' +
-        '<label>到达<input type="time" data-leg="' + key + '" data-f="arrive" value="' +
-          escapeHtml(l.arrive || "") + '"></label>' +
-        "</div></div>";
+  function openTravelSheet(startTab) {
+    var tab = startTab === "local" ? "local" : (startTab === "out" ? "out" : "in");
+
+    function legPane(key) {
+      var l = legOf(key);
+      var isIn = key === "in";
+      return '<div class="bk-grid">' +
+        '<label class="bk-field wide"><span>方式</span><div class="bk-pills" data-legmode="' + key + '">' +
+          LEG_MODES.map(function (m) {
+            return '<button type="button" data-mode="' + m + '"' +
+              (m === (l.mode || "高铁") ? ' class="on"' : "") + ">" + m + "</button>";
+          }).join("") + "</div></label>" +
+        field(isIn ? "航班 / 车次" : "航班 / 车次", "bk-" + key + "-code", l.code, { ph: isIn ? "G1609" : "G1610" }) +
+        field("座位", "bk-" + key + "-seat", l.seat, { ph: "08车12A" }) +
+        field(isIn ? "出发地" : "从", "bk-" + key + "-from", l.from, { ph: isIn ? "广州南" : "泉州" }) +
+        field(isIn ? "到达地" : "到", "bk-" + key + "-to", l.to, { ph: isIn ? "泉州" : "广州南" }) +
+        field("出发日期", "bk-" + key + "-ddate", l.depart_date || (isIn ? (S.plan.start_date || "") : ""), { type: "date" }) +
+        field("出发时间", "bk-" + key + "-dtime", l.depart, { type: "time" }) +
+        field("到达日期", "bk-" + key + "-adate", l.arrive_date || (isIn ? (S.plan.start_date || "") : ""), { type: "date" }) +
+        field("到达时间", "bk-" + key + "-atime", l.arrive, { type: "time" }) +
+        field("票价（元）", "bk-" + key + "-price", l.price, { type: "number", ph: "298" }) +
+        field("确认号", "bk-" + key + "-confirm", l.confirm, { ph: "订单号" }) +
+        field("链接", "bk-" + key + "-url", l.url, { ph: "https://", wide: true }) +
+        areaField("备注", "bk-" + key + "-note", l.note, isIn ? "几号站台、是否中转" : "提前多久到站") +
+        "</div>";
     }
 
-    var mask = sheet("交通", '<div class="set-form">' +
-      legForm("in", "去程") + legForm("out", "返程") +
-      '<p class="list-hint" style="text-align:left;padding:0">' +
-        "填了到达时间，第一天就从这个点往后排；填了返程出发时间，最后一天会在发车前 1 小时收队，" +
-        "排不下的点位会被移出并告诉你是哪个。</p>" +
-      '<div class="row"><button class="primary" id="trav-save">保存</button>' +
-      '<button class="ghost" id="trav-clear">清空大交通</button></div>' +
+    function localPane() {
+      var cur = localMode();
+      return '<div class="bk-grid">' +
+        '<label class="bk-field wide"><span>这几天在城里怎么走</span><div class="bk-pills" data-localmode="1">' +
+          LOCAL_MODES.map(function (m) {
+            return '<button type="button" data-mode="' + m + '"' +
+              (m === cur ? ' class="on"' : "") + ">" + m + "</button>";
+          }).join("") + "</div></label>" +
+        '<p class="bk-hint wide">每一段通勤的分钟数和市内交通费都按这个方式估算；改完会重排所有点位时刻。</p>' +
+        "</div>";
+    }
+
+    var mask = sheet("交通", '<div class="bk">' +
+      '<div class="bk-tabs">' +
+        '<button data-tab="in"' + (tab === "in" ? ' class="on"' : "") + ">去程</button>" +
+        '<button data-tab="out"' + (tab === "out" ? ' class="on"' : "") + ">返程</button>" +
+        '<button data-tab="local"' + (tab === "local" ? ' class="on"' : "") + ">市内交通</button>" +
+      "</div>" +
+      '<div class="bk-pane" id="bk-pane"></div>' +
+      '<div class="bk-foot"><button class="primary" id="bk-trav-save">保存</button></div>' +
       "</div>");
 
-    function read() {
-      var out = {};
-      ["in", "out"].forEach(function (key) {
-        var o = {};
-        mask.querySelectorAll('[data-leg="' + key + '"]').forEach(function (el) {
-          o[el.dataset.f] = (el.value || "").trim();
-        });
-        out[key] = o;
-      });
-      return out;
-    }
+    var pane = mask.querySelector("#bk-pane");
+    var mode = { in: legOf("in").mode || "高铁", out: legOf("out").mode || "高铁", local: localMode() };
 
-    mask.querySelector("#trav-save").addEventListener("click", function () {
-      var v = read();
-      var bad = ["in", "out"].filter(function (k) {
-        var l = v[k];
-        return l.depart && l.arrive && l.arrive <= l.depart;
+    function paint() {
+      pane.innerHTML = tab === "local" ? localPane() : legPane(tab);
+      pane.querySelectorAll(".bk-pills button").forEach(function (b) {
+        b.addEventListener("click", function () {
+          var key = b.closest("[data-legmode]") ? b.closest("[data-legmode]").dataset.legmode : "local";
+          mode[key] = b.dataset.mode;
+          b.parentNode.querySelectorAll("button").forEach(function (x) {
+            x.classList.toggle("on", x === b);
+          });
+        });
       });
-      if (bad.length) {
-        toast(bad[0] === "in" ? "去程到达时间要晚于出发时间" : "返程到达时间要晚于出发时间");
-        return;
-      }
-      edit(function () { S.plan.travel = v; });
-      mask.remove();
-      toast("交通已更新，首尾两天正在重排");
+    }
+    paint();
+
+    mask.querySelectorAll(".bk-tabs button").forEach(function (b) {
+      b.addEventListener("click", function () {
+        tab = b.dataset.tab;
+        mask.querySelectorAll(".bk-tabs button").forEach(function (x) { x.classList.toggle("on", x === b); });
+        paint();
+      });
     });
 
-    mask.querySelector("#trav-clear").addEventListener("click", function () {
-      edit(function () { S.plan.travel = {}; });
+    mask.querySelector("#bk-trav-save").addEventListener("click", function () {
+      if (tab === "local") {
+        var lm = mode.local;
+        mask.remove();
+        if (lm === localMode()) { return; }
+        var plan = cleanPlan(S.plan);
+        plan.local_transport = lm;
+        (plan.days || []).forEach(function (d) { d.transportation = lm; });
+        pushHist();
+        api("/api/trips/" + S.tripId, { method: "PATCH", body: { plan: plan, transport: lm } })
+          .then(function (r) {
+            S.plan = r.plan; S.plan.__tripId = S.tripId;
+            S.change = { items: r.change, message: (r.diff || {}).message,
+                         skipped: (r.diff || {}).skipped || [], at: Date.now() };
+            S.lastSaved = hmNow();
+            setSaveState("已保存 " + S.lastSaved);
+            S.resetScroll = true;
+            renderAll();
+            toast("市内交通改成「" + lm + "」，时刻已重算");
+          }).catch(function (e) { toast("切换失败：" + e.message); });
+        return;
+      }
+
+      var k = tab;
+      var f = readForm(mask, ["bk-" + k + "-code", "bk-" + k + "-seat", "bk-" + k + "-from",
+        "bk-" + k + "-to", "bk-" + k + "-ddate", "bk-" + k + "-dtime", "bk-" + k + "-adate",
+        "bk-" + k + "-atime", "bk-" + k + "-price", "bk-" + k + "-confirm",
+        "bk-" + k + "-url", "bk-" + k + "-note"]);
+      var dep = f["bk-" + k + "-dtime"], arr = f["bk-" + k + "-atime"];
+      var ddate = f["bk-" + k + "-ddate"], adate = f["bk-" + k + "-adate"];
+      if (dep && arr && (adate && ddate ? (adate + " " + arr) : arr) <= (adate && ddate ? (ddate + " " + dep) : dep)) {
+        toast(k === "in" ? "到达时间要晚于出发时间" : "返程到达时间要晚于出发时间");
+        return;
+      }
+      edit(function () {
+        var t = Object.assign({}, travelOf());
+        t[k] = {
+          mode: mode[k], code: f["bk-" + k + "-code"], seat: f["bk-" + k + "-seat"],
+          from: f["bk-" + k + "-from"], to: f["bk-" + k + "-to"],
+          depart_date: ddate, depart: dep, arrive_date: adate, arrive: arr,
+          price: Math.max(0, Math.round(Number(f["bk-" + k + "-price"]) || 0)),
+          confirm: f["bk-" + k + "-confirm"], url: f["bk-" + k + "-url"], note: f["bk-" + k + "-note"]
+        };
+        S.plan.travel = t;
+      });
       mask.remove();
-      toast("已清空大交通，按全天排");
+      toast(k === "in" ? "去程已更新，第一天从到站时间起排" : "返程已更新，最后一天按发车时间收队");
     });
   }
 
@@ -2088,10 +2352,9 @@
       dock.style.left = "50%";
       dock.style.width = "";
     }
-    // 图例仍然跟着地图可见区域走，它本来就属于地图
-    var span = mapSpan();
+    // 图例也定在窗口正中：和胶囊一样，面板开合都不动它
     var legend = $("map-legend");
-    if (legend) { legend.style.left = (span.left + span.room / 2) + "px"; }
+    if (legend) { legend.style.left = "50%"; }
   }
 
   function toggleCollapse(side) {
@@ -2193,8 +2456,9 @@
 
       var editBtn = e.target.closest("[data-edit]");
       if (editBtn) {
-        if (editBtn.dataset.edit === "stay") { openStaySheet(); }
-        else { openTravelSheet(); }
+        var which = editBtn.dataset.edit;
+        if (which === "stay") { openStaySheet(); }
+        else { openTravelSheet(which); }
         return;
       }
 
@@ -2331,6 +2595,11 @@
     });
 
     $("btn-add-place").addEventListener("click", function () { openAddPlace(); });
+    $("poi-cats").addEventListener("click", function (e) {
+      var b = e.target.closest("[data-cat]");
+      if (b) { toggleCat(b.dataset.cat); }
+    });
+
     $("btn-day-mode").addEventListener("click", function () { toggleMulti("days"); });
     $("btn-pool-mode").addEventListener("click", function () { toggleMulti("pool"); });
 
@@ -2400,12 +2669,6 @@
     });
 
     $("btn-undo").addEventListener("click", undo);
-
-    $("cost-bar").addEventListener("click", function (e) {
-      var b = e.target.closest("[data-tmode]");
-      if (!b || b.classList.contains("on")) { return; }
-      setTransport(b.dataset.tmode);
-    });
 
     document.addEventListener("keydown", function (e) {
       var tag = (e.target && e.target.tagName) || "";

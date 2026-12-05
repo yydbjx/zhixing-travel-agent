@@ -138,7 +138,8 @@ def main():
     check("FR-20", "首页 HTML 正常返回", code == 200 and b"<html" in html.lower())
     # 地图现在是铺满的背景层，面板浮在上面；面板 id 与胶囊容器都留着
     panels = (b'id="panel-days"', b'id="panel-places"', b'id="map"',
-              b'id="pill-dock"', b'class="panel-tab left"', b'class="panel-tab right"')
+              b'id="pill-dock"', b'class="panel-tab left"', b'class="panel-tab right"',
+              b'id="poi-cats"', b'id="hover-card"')
     check("AC-91", "工作台：地图铺满 + 双侧浮层面板 + 底部胶囊",
           code == 200 and all(k in html for k in panels),
           [k.decode() for k in panels if k not in html])
