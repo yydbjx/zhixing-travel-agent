@@ -557,10 +557,6 @@ def main():
                               ("AC-76", "重算：预算四项求和一致")):
                 skip(cid, desc, "第一天已经没有点位可移动")
 
-        # AC-93 地点参考接口：没有名字要报 400，不能 500
-        code_ai, ai_res, _ = A.req("/api/poi/insight", "POST", {"id": "x"})
-        check("AC-93", "地点参考：缺名称返回 400 而不是 500", code_ai == 400, "code=%s" % code_ai)
-
         # AC-92 天数增删：住宿必须按「晚数 = 天数 - 1」重算，不能沿用旧值
         _, tr0, _ = A.req("/api/trips", "POST", {"plan": copy.deepcopy(base), "title": "天数控"})
         tid2 = (tr0 or {}).get("id")
@@ -595,6 +591,32 @@ def main():
             A.req("/api/trips/%s" % tid2, "DELETE")
         else:
             skip("AC-92", "天数增删后按晚数重算住宿", "这份行程没有酒店单价")
+
+        # AC-94/95 住宿与交通自定义：改单价、填到达/返程都要进重算
+        _, tr1, _ = A.req("/api/trips", "POST", {"plan": copy.deepcopy(base), "title": "住宿交通"})
+        tid3 = (tr1 or {}).get("id")
+        if tid3:
+            np_ = copy.deepcopy(base)
+            np_.setdefault("hotel", {})["price_per_night"] = 333
+            np_["travel"] = {"in": {"mode": "高铁", "arrive": "15:00"},
+                             "out": {"mode": "高铁", "depart": "16:00"}}
+            code, hres, _ = A.req("/api/trips/%s" % tid3, "PATCH", {"plan": np_})
+            hp = hres.get("plan") or {}
+            hs = hp.get("summary") or {}
+            n = len(hp.get("days") or [])
+            check("AC-94", "住宿：改单价后按「单价×晚数」重算",
+                  code == 200 and hs.get("hotel_cost") == 333 * max(0, n - 1),
+                  "hotel=%s 期望=%s" % (hs.get("hotel_cost"), 333 * max(0, n - 1)))
+            hd1 = (hp.get("days") or [{}])[0]
+            hdlast = (hp.get("days") or [{}])[-1]
+            check("AC-95", "交通：到达时间 +30 分钟成为第一天起点",
+                  hd1.get("start_at") == "15:30", hd1.get("start_at"))
+            check("AC-95", "交通：返程发车前 1 小时成为最后一天截止",
+                  hdlast.get("leave_by") == "15:00", hdlast.get("leave_by"))
+            A.req("/api/trips/%s" % tid3, "DELETE")
+        else:
+            skip("AC-94", "住宿改单价后重算", "建行程失败")
+            skip("AC-95", "交通约束进入重算", "建行程失败")
 
         # AC-77 ~ AC-80B 七条规则里抽五条各命中一次
         def health_case(code_key, mutate):

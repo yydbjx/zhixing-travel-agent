@@ -263,7 +263,7 @@
     $("days-meta").textContent = days.length + " 天 · " + total + " 点";
     var sets = changeSets();
 
-    body.innerHTML = days.map(function (day, di) {
+    body.innerHTML = tripBlockHtml() + days.map(function (day, di) {
       var rows = [];
       (day.attractions || []).forEach(function (a, ai) {
         if (a.skipped) { return; }
@@ -300,17 +300,23 @@
       }).join("");
 
       var collapsed = S.collapsedDays[day.index] ? " collapsed" : "";
+      var keptCount = (day.attractions || []).filter(function (a) { return !a.skipped; }).length;
       var note = (day.user_note || "").trim();
       var last = di === days.length - 1;
       return '<section class="day' + collapsed + '" data-day="' + day.index + '">' +
         '<header class="day-h" data-dayhead="' + day.index + '" title="拖动可调整天数顺序">' +
+        '<div class="dh-top">' +
         '<button class="day-chev" data-daytoggle="' + day.index + '" aria-label="折叠这天">▾</button>' +
         '<span class="dnum' + (di ? " d" + Math.min(di + 1, 4) : "") + '">D' + day.index + "</span>" +
         '<span class="ddate">' + escapeHtml(md(day.date)) + " " + escapeHtml(day.weekday || "") + "</span>" +
+        "<em>" + keptCount + " 个点</em>" +
+        '<button class="day-more" data-daymenu="' + day.index + '" aria-label="这天更多">⋯</button></div>' +
+        '<div class="dh-sub">' +
         '<span class="dw">' + escapeHtml(day.weather || "") +
         (day.tmax != null ? " " + day.tmin + "~" + day.tmax + "℃" : "") + "</span>" +
-        "<em>" + (day.attractions || []).filter(function (a) { return !a.skipped; }).length + " 个点</em>" +
-        '<button class="day-more" data-daymenu="' + day.index + '" aria-label="这天更多">⋯</button></header>' +
+        (day.start_at ? '<i class="day-flag">' + escapeHtml(day.start_at) + " 起</i>" : "") +
+        (day.leave_by ? '<i class="day-flag">' + escapeHtml(day.leave_by) + " 前离开</i>" : "") +
+        "</div></header>" +
         '<button class="day-note' + (note ? " has" : "") + '" data-note="' + day.index + '">' +
         (note ? escapeHtml(note) : "＋ 加一句备注") + "</button>" +
         '<div class="day-body"><div class="items" data-drop="' + day.index + '">' + inner +
@@ -745,6 +751,185 @@
   }
 
   /* ---------------- 拖拽 ---------------- */
+  /* ---------------- 住宿与交通（用户自定义） ---------------- */
+  function hotelOf() { return (S.plan && S.plan.hotel) || {}; }
+  function travelOf() { return (S.plan && S.plan.travel) || {}; }
+
+  function money(n) {
+    return "¥" + (Math.round(n || 0)).toLocaleString("zh-CN");
+  }
+
+  function tripBlockHtml() {
+    var h = hotelOf();
+    var t = travelOf();
+    var nights = Math.max(0, (S.plan.days || []).length - 1);
+    var price = Number(h.price_per_night) || 0;
+
+    var stayTitle = h.name ? h.name : "还没选住宿";
+    var stayMeta = price
+      ? money(price) + "/晚 · " + nights + " 晚 · 合计 " + money(price * nights)
+      : "价格未填，住宿费按 0 计";
+
+    var inLeg = t.in || {}, outLeg = t.out || {};
+    function legLine(l, kind) {
+      var filled = l && (l.arrive || l.depart || l.code);
+      if (!filled) { return kind === "in" ? "还没填去程" : "还没填返程"; }
+      var head = kind === "in" ? (l.arrive || "") + " 到" : (l.depart || "") + " 发";
+      var bits = [l.mode, l.code, l.from && l.to ? l.from + "→" + l.to : ""].filter(Boolean);
+      return (head ? head + " · " : "") + bits.join(" ");
+    }
+
+    return '<div class="trip-block">' +
+      '<button class="tb-row" data-edit="stay">' +
+      '<span class="tb-ico">住</span>' +
+      '<span class="tb-main"><b>' + escapeHtml(stayTitle) + "</b>" +
+      "<small>" + escapeHtml(stayMeta) + "</small></span>" +
+      '<span class="tb-edit">改</span></button>' +
+      '<button class="tb-row" data-edit="travel">' +
+      '<span class="tb-ico">行</span>' +
+      '<span class="tb-main"><b>' + escapeHtml(legLine(inLeg, "in")) + "</b>" +
+      "<small>" + escapeHtml(legLine(outLeg, "out")) + "</small></span>" +
+      '<span class="tb-edit">改</span></button>' +
+      "</div>";
+  }
+
+  function openStaySheet() {
+    var h = hotelOf();
+    var mask = sheet("住宿", '<div class="set-form">' +
+      '<label>住哪儿<input id="stay-name" placeholder="酒店 / 民宿名称" value="' +
+        escapeHtml(h.name || "") + '"></label>' +
+      '<label>每晚价格（元）<input id="stay-price" type="number" min="0" step="10" value="' +
+        (Number(h.price_per_night) || 0) + '"></label>' +
+      '<div class="stay-search">' +
+        '<select id="stay-level"><option>经济</option><option>舒适</option><option>豪华</option></select>' +
+        '<button class="ghost" id="stay-go">搜附近的酒店</button>' +
+      "</div>" +
+      '<div class="stay-results" id="stay-results"></div>' +
+      '<p class="list-hint" style="text-align:left;padding:0">价格是你自己填的，不是实时房价；' +
+        "位置决定每天从哪儿出发，选一个搜索结果会自动带坐标。</p>" +
+      '<div class="row"><button class="primary" id="stay-save">保存</button></div>' +
+      "</div>");
+
+    if (h.level) { mask.querySelector("#stay-level").value = h.level; }
+
+    var picked = { lng: h.lng, lat: h.lat, address: h.address || "" };
+    var results = mask.querySelector("#stay-results");
+
+    mask.querySelector("#stay-go").addEventListener("click", function () {
+      results.innerHTML = '<div class="list-hint">正在搜…</div>';
+      api("/api/mcp", { method: "POST", body: {
+        jsonrpc: "2.0", id: 1, method: "tools/call",
+        params: { name: "hotel.search", arguments: {
+          city: S.plan.destination, level: mask.querySelector("#stay-level").value, limit: 6
+        } }
+      } }).then(function (r) {
+        var items = ((r.result || {}).structuredContent || {}).items || [];
+        if (!items.length) { results.innerHTML = '<div class="list-hint">没搜到，换个档次试试。</div>'; return; }
+        results.innerHTML = items.map(function (it, i) {
+          return '<button class="stay-row" data-i="' + i + '"><b>' + escapeHtml(it.name) + "</b>" +
+            "<small>" + escapeHtml(it.address || "") + " · " + money(it.price_per_night) + "/晚" +
+            (it.distance_km != null ? " · 距参考点 " + it.distance_km + "km" : "") + "</small></button>";
+        }).join("");
+        mask._items = items;
+      }).catch(function (e) {
+        results.innerHTML = '<div class="list-hint">搜索失败：' + escapeHtml(e.message) + "</div>";
+      });
+    });
+
+    results.addEventListener("click", function (e) {
+      var row = e.target.closest(".stay-row");
+      if (!row) { return; }
+      var it = (mask._items || [])[+row.dataset.i];
+      if (!it) { return; }
+      mask.querySelector("#stay-name").value = it.name;
+      mask.querySelector("#stay-price").value = it.price_per_night;
+      picked = { lng: it.lng, lat: it.lat, address: it.address || "" };
+      results.querySelectorAll(".stay-row").forEach(function (r) { r.classList.toggle("on", r === row); });
+    });
+
+    mask.querySelector("#stay-save").addEventListener("click", function () {
+      var name = mask.querySelector("#stay-name").value.trim();
+      var price = Math.max(0, Math.round(Number(mask.querySelector("#stay-price").value) || 0));
+      edit(function () {
+        S.plan.hotel = Object.assign({}, hotelOf(), {
+          name: name, price_per_night: price, level: mask.querySelector("#stay-level").value,
+          lng: picked.lng, lat: picked.lat, address: picked.address,
+          price_estimated: false
+        });
+      });
+      mask.remove();
+      toast("住宿已更新，住宿费和出发点正在重算");
+    });
+  }
+
+  var TRAVEL_MODES = ["高铁", "飞机", "自驾", "大巴", "其他"];
+
+  function openTravelSheet() {
+    var t = travelOf();
+    function legForm(key, title) {
+      var l = t[key] || {};
+      return '<div class="leg-form"><h5>' + title + "</h5>" +
+        '<div class="leg-grid">' +
+        '<label>方式<select data-leg="' + key + '" data-f="mode">' +
+          TRAVEL_MODES.map(function (m) {
+            return '<option' + (m === (l.mode || "高铁") ? " selected" : "") + ">" + m + "</option>";
+          }).join("") + "</select></label>" +
+        '<label>班次<input data-leg="' + key + '" data-f="code" value="' + escapeHtml(l.code || "") +
+          '" placeholder="G1609 / CZ3502"></label>' +
+        '<label>从<input data-leg="' + key + '" data-f="from" value="' + escapeHtml(l.from || "") +
+          '" placeholder="广州南"></label>' +
+        '<label>到<input data-leg="' + key + '" data-f="to" value="' + escapeHtml(l.to || "") +
+          '" placeholder="泉州"></label>' +
+        '<label>出发<input type="time" data-leg="' + key + '" data-f="depart" value="' +
+          escapeHtml(l.depart || "") + '"></label>' +
+        '<label>到达<input type="time" data-leg="' + key + '" data-f="arrive" value="' +
+          escapeHtml(l.arrive || "") + '"></label>' +
+        "</div></div>";
+    }
+
+    var mask = sheet("交通", '<div class="set-form">' +
+      legForm("in", "去程") + legForm("out", "返程") +
+      '<p class="list-hint" style="text-align:left;padding:0">' +
+        "填了到达时间，第一天就从这个点往后排；填了返程出发时间，最后一天会在发车前 1 小时收队，" +
+        "排不下的点位会被移出并告诉你是哪个。</p>" +
+      '<div class="row"><button class="primary" id="trav-save">保存</button>' +
+      '<button class="ghost" id="trav-clear">清空大交通</button></div>' +
+      "</div>");
+
+    function read() {
+      var out = {};
+      ["in", "out"].forEach(function (key) {
+        var o = {};
+        mask.querySelectorAll('[data-leg="' + key + '"]').forEach(function (el) {
+          o[el.dataset.f] = (el.value || "").trim();
+        });
+        out[key] = o;
+      });
+      return out;
+    }
+
+    mask.querySelector("#trav-save").addEventListener("click", function () {
+      var v = read();
+      var bad = ["in", "out"].filter(function (k) {
+        var l = v[k];
+        return l.depart && l.arrive && l.arrive <= l.depart;
+      });
+      if (bad.length) {
+        toast(bad[0] === "in" ? "去程到达时间要晚于出发时间" : "返程到达时间要晚于出发时间");
+        return;
+      }
+      edit(function () { S.plan.travel = v; });
+      mask.remove();
+      toast("交通已更新，首尾两天正在重排");
+    });
+
+    mask.querySelector("#trav-clear").addEventListener("click", function () {
+      edit(function () { S.plan.travel = {}; });
+      mask.remove();
+      toast("已清空大交通，按全天排");
+    });
+  }
+
   /* ---------------- 天数：加 / 删 / 重排 ---------------- */
   var WD = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
 
@@ -1286,7 +1471,7 @@
     if (!p) { return; }
     var mask = sheet("地点详情", '<div class="list-hint">读取详情…</div>');
     var box = mask.querySelector(".sheet-body");
-    var state = { d: {}, photos: [], idx: 0, insight: "" };
+    var state = { d: {}, photos: [], idx: 0 };
 
     function galleryHtml() {
       var ps = state.photos;
@@ -1332,38 +1517,12 @@
           '<div class="pd-chips">' + dishes.map(function (t) {
             return '<span class="pd-chip">' + escapeHtml(t) + "</span>";
           }).join("") + "</div></div>" : "") +
-        '<div class="pd-sec"><h5>口碑</h5>' + reviewHtml(poi) + "</div>" +
         '<div class="pd-acts">' + days +
         '<button class="primary" data-pdmap="1">在地图上看</button>' +
         (poi.id ? '<a class="ghost pd-link" href="https://www.amap.com/detail/' +
           encodeURIComponent(poi.id) + '" target="_blank" rel="noopener">看真实评价 ↗</a>' : "") +
         "</div></div>";
       bindGallery();
-    }
-
-    /* 真实点评正文高德基本不返回；有就照登，没有就只摆数字 + 给官方入口 */
-    function reviewHtml(poi) {
-      var reviews = (state.d.reviews || []).filter(function (r) { return r && r.content; });
-      var list = reviews.length
-        ? '<div class="pd-revs">' + reviews.map(function (r) {
-            return '<div class="pd-rev"><p>' + escapeHtml(r.content) + "</p><small>" +
-              escapeHtml([r.author || "匿名", (r.time || "").slice(0, 10)].filter(Boolean).join(" · ")) +
-              "</small></div>";
-          }).join("") + "</div>"
-        : "";
-      var bits = [];
-      if (poi.rating) { bits.push("高德评分 " + poi.rating + " 分（满分 5）"); }
-      if (state.d.cost || poi.cost) { bits.push("人均约 " + (state.d.cost || poi.cost) + " 元"); }
-      if (state.d.keytag) { bits.push("分类属「" + state.d.keytag + "」"); }
-      var txt = bits.length ? '<p class="pd-note">' + escapeHtml(bits.join("，")) + "。</p>" : "";
-      return list + txt +
-        (reviews.length ? ""
-          : '<p class="pd-note muted">高德开放接口不提供点评正文，真实评价请看上面的入口。</p>') +
-        '<div class="pd-ai" id="pd-ai">' +
-        (state.insight
-          ? '<p class="pd-ai-txt">' + escapeHtml(state.insight) + "</p>"
-          : '<button class="ghost" data-ai="1">要一段 AI 参考</button>') +
-        '<small class="pd-ai-tag">AI 生成 · 仅基于上面的字段，不是真实点评</small></div>';
     }
 
     function bindGallery() {
@@ -1419,24 +1578,6 @@
         mask.remove();
         if (p.lng != null && S.map) { S.map.setView(spotLatLng(p), 15); }
         return;
-      }
-      var ai = e.target.closest("[data-ai]");
-      if (ai) {
-        ai.disabled = true;
-        ai.textContent = "正在生成…";
-        var poi = state.d.name ? state.d : p;
-        api("/api/poi/insight", { method: "POST", body: {
-          id: poi.id, name: poi.name, type: poi.type, keytag: state.d.keytag || poi.keytag,
-          rating: poi.rating, cost: poi.cost, open_time: state.d.open_time || poi.open_time,
-          address: poi.address, tags: state.d.tags || []
-        } }).then(function (r) {
-          if (!r.text) { ai.disabled = false; ai.textContent = "AI 暂时没生成，再试一次"; return; }
-          state.insight = r.text;
-          paint();
-        }).catch(function () {
-          ai.disabled = false;
-          ai.textContent = "生成失败，点这里重试";
-        });
       }
     });
   }
@@ -2049,6 +2190,13 @@
     body.addEventListener("click", function (e) {
       // 拖完天头浏览器还会补一个 click，会把地图 focus 掉，这里吃掉
       if (S.justDragged) { S.justDragged = false; return; }
+
+      var editBtn = e.target.closest("[data-edit]");
+      if (editBtn) {
+        if (editBtn.dataset.edit === "stay") { openStaySheet(); }
+        else { openTravelSheet(); }
+        return;
+      }
 
       var note = e.target.closest("[data-note]");
       if (note) { editNote(note, +note.dataset.note); return; }

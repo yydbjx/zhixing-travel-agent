@@ -15,6 +15,8 @@ from .itinerary import DAY_START, DINNER_FROM, LUNCH_FROM, MEAL_GAP, TRANSPORT_P
 
 # 早到一会儿在门口等是正常的，等超过一小时就该换点——和排程时同一条线
 MAX_WAIT = 60
+ARRIVE_BUFFER = 30      # 下车到能开始玩，行李、出站、到酒店，按半小时算
+DEPART_BUFFER = 60      # 返程发车前 1 小时必须收队
 LUNCH_CUTOFF = 13 * 60
 LATE_LINE = 22 * 60
 
@@ -45,6 +47,20 @@ def _skip_reason(windows, arrive):
     if later:
         return "要等 %d 分钟才开门" % (later[0] - arrive)
     return "赶不上营业时段"
+
+
+def _hm_min(value):
+    """把用户填的 HH:MM 转成分钟；填得不对就当没填，不要因为一个坏值整份行程不重算。"""
+    text = str(value or "").strip()
+    if not text:
+        return None
+    got = schedule.parse_hm(text, -1)
+    return got if 0 <= got < 24 * 60 else None
+
+
+def _leg_min(plan, key):
+    leg = ((plan or {}).get("travel") or {}).get(key) or {}
+    return _hm_min(leg.get("arrive") if key == "in" else leg.get("depart"))
 
 
 def _slot_of(arrive):
@@ -204,6 +220,12 @@ def recompute(plan, home=None, transport=None):
 
     skipped = []
 
+    # 用户填了大交通就按它约束首尾两天：第一天从到站后起排，最后一天要赶得上返程
+    first_idx = days[0].get("index") if days else None
+    last_idx = days[-1].get("index") if days else None
+    arrive_in = _leg_min(new, "in")
+    depart_out = _leg_min(new, "out")
+
     for day in days:
         idx = day.get("index")
         mode = transport or day.get("transportation") or "公交"
@@ -217,6 +239,19 @@ def recompute(plan, home=None, transport=None):
             prev = (first["lng"], first["lat"]) if first else None
 
         cursor = DAY_START
+        if idx == first_idx and arrive_in is not None:
+            cursor = max(DAY_START, arrive_in + ARRIVE_BUFFER)
+            day["start_at"] = schedule.hm(cursor)
+        else:
+            day.pop("start_at", None)
+
+        deadline = None
+        if idx == last_idx and depart_out is not None:
+            deadline = depart_out - DEPART_BUFFER
+            day["leave_by"] = schedule.hm(deadline)
+        else:
+            day.pop("leave_by", None)
+
         kept = []
         for a in attrs:
             pt = (a.get("lng"), a.get("lat"))
@@ -232,6 +267,12 @@ def recompute(plan, home=None, transport=None):
             if not ok:
                 a["skipped"] = True
                 a["skip_reason"] = _skip_reason(windows, arrive)
+                skipped.append({"day": idx, "name": a.get("name"), "reason": a["skip_reason"]})
+                continue
+
+            if deadline is not None and arrive + wait + stay > deadline:
+                a["skipped"] = True
+                a["skip_reason"] = "赶不上 %s 的返程" % schedule.hm(depart_out)
                 skipped.append({"day": idx, "name": a.get("name"), "reason": a["skip_reason"]})
                 continue
 
