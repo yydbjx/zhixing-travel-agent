@@ -146,7 +146,7 @@ def main():
 
     code, st, _ = anon.req("/api/status")
     tools_n = st.get("tools")
-    check("FR-19", "/api/status 报告工具数量为 10", tools_n == 10, "tools=%s" % tools_n)
+    check("FR-19", "/api/status 报告工具数量为 11", tools_n == 11, "tools=%s" % tools_n)
     pi_ready = bool((st.get("engine") or {}).get("llm_enabled"))
     amap_ready = bool(st.get("amap"))
     print("  · 环境：Pi 引擎 %s ｜ 高德 %s" % ("就绪" if pi_ready else "未就绪",
@@ -427,7 +427,7 @@ def main():
           (r.get("result") or {}).get("protocolVersion"))
     r = mcp(anon, "tools/list")
     tools = (r.get("result") or {}).get("tools") or []
-    check("AC-13", "tools/list 返回 10 个工具", len(tools) == 10, [t["name"] for t in tools])
+    check("AC-13", "tools/list 返回 11 个工具", len(tools) == 11, [t["name"] for t in tools])
     check("AC-13", "每个工具带 inputSchema", all(t.get("inputSchema") for t in tools))
     sc = tool(anon, "route.plan_route", {"origin": "广州", "destination": "深圳"})
     check("AC-14", "tools/call 返回结构化里程", (sc.get("distance_km") or 0) > 50, sc.get("distance_km"))
@@ -727,6 +727,23 @@ def main():
               local_row)
     except Exception as e:  # noqa: BLE001
         skip("AC-90", "来源：local 标为降级", "%s: %s" % (type(e).__name__, e))
+
+    # AC-96 飞猪实时房价：要么给真报价，要么给一句能看懂的原因（不能 500）
+    r96 = mcp(A, "tools/call", {"name": "hotel.quote", "arguments": {
+        "city": "泉州", "check_in": "2026-12-06", "check_out": "2026-12-08", "limit": 3}})
+    res96 = r96.get("result") or {}
+    if res96.get("isError"):
+        why = ((res96.get("content") or [{}])[0].get("text") or "")
+        skip("AC-96", "飞猪：实时房价接口", why[:60] or "环境未装 flyai CLI")
+    else:
+        d96 = res96.get("structuredContent") or {}
+        items96 = d96.get("items") or []
+        priced = [x for x in items96 if x.get("price")]
+        check("AC-96", "飞猪：实时房价带价位与下单链接",
+              d96.get("source") == "fliggy" and d96.get("real_price") is True
+              and d96.get("nights") == 2 and bool(priced)
+              and all(x.get("url") for x in priced),
+              "%d 条，价位 %s" % (len(items96), [x.get("price") for x in priced[:3]]))
 
     # ---------- 汇总 ----------
     print("\n" + "=" * 56)

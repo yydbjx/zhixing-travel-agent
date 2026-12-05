@@ -936,6 +936,8 @@ body.dragging-now .day-h, body.dragging-now .spot, body.dragging-now .prow { cur
 
 .bk-search { display: flex; gap: 6px; align-items: center; }
 .bk-search select { flex: none; width: 94px; }
+.bk-go.live { background: var(--accent-soft); border-color: var(--accent); color: var(--accent-2); }
+.bk-go.live:hover { background: var(--accent); color: #fff; }
 .bk-go {
   flex: 1; display: inline-flex; align-items: center; justify-content: center; gap: 5px;
   padding: 9px 12px; border-radius: 9px; font-size: 12.5px; cursor: pointer;
@@ -950,6 +952,9 @@ body.dragging-now .day-h, body.dragging-now .spot, body.dragging-now .prow { cur
   cursor: pointer;
 }
 .bk-row:hover, .bk-row.on { border-color: var(--accent); }
+/* 带缩略图的那种行（换一家 / 飞猪房源）：横向排，价格靠右 */
+.bk-row.meal-opt, .bk-row.stay-opt { flex-direction: row; align-items: center; gap: 8px; }
+.bk-row.meal-opt .rating, .bk-row.stay-opt .rating { margin-left: auto; }
 .bk-row b { font-size: 12.5px; }
 .bk-row small { font-size: 11px; color: var(--muted); }
 .bk-hint { margin: 0; font-size: 11.5px; color: var(--muted); line-height: 1.7; }

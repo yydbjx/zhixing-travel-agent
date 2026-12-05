@@ -912,8 +912,20 @@
     return found;
   }
 
+  /* 城市池 + 当前视野里按分类搜到的点，同名去重（城市池优先）。
+     分类条点亮时不再「只显示视野里的」，而是在原有基础上补货。 */
   function poolBase() {
-    return activeCats().length ? exploreUnion() : S.pool;
+    var out = [], seen = {};
+    function push(list) {
+      (list || []).forEach(function (p) {
+        if (!p.name || seen[p.name]) { return; }
+        seen[p.name] = 1;
+        out.push(p);
+      });
+    }
+    push(S.pool);
+    push(exploreUnion());
+    return out;
   }
 
   function poolList() {
@@ -997,16 +1009,13 @@
     S.pool = [];
     S.poolLoading = true;
     renderPool();
-    // 候选池按「几类各搜一批」攒，不是一个关键词搜 10 条就完事：
-    // 这样右栏才有得挑，而不是永远只有十来个景点
-    var kws = ["景点", "美食", "公园", "博物馆"];
-    (S.plan.interests || []).slice(0, 2).forEach(function (k) {
-      if (k && kws.indexOf(k) < 0) { kws.push(k); }
-    });
+    // 候选池就两类：景点、美食（公园/博物馆本来也算景点）。
+    // 每类拉满 50 条（高德单页 25，工具会自动翻两页），比原来 10 条厚得多
+    var kws = ["景点", "美食"];
 
     (function next(i) {
       if (i >= kws.length) { S.poolLoading = false; renderPool(); return; }
-      searchPlaces(city, kws[i], 25).then(function (items) {
+      searchPlaces(city, kws[i], 50).then(function (items) {
         var seen = {};
         S.pool.forEach(function (p) { seen[p.name] = 1; });
         items.forEach(function (p) {
@@ -1318,6 +1327,7 @@
           '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor"' +
           ' stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"></circle>' +
           '<path d="M20 20l-3.5-3.5"></path></svg>搜附近酒店</button>' +
+        '<button class="bk-go live" id="bk-stay-live" title="按入住日期查飞猪实时房价">飞猪实时价</button>' +
       "</div>" +
       '<div class="bk-results" id="bk-stay-results"></div>' +
       '<p class="bk-hint" id="bk-stay-hint">价格是你自己填的，不是实时房价。位置决定每天从哪儿出发。</p>' +
@@ -1327,17 +1337,69 @@
 
     if (h.level) { mask.querySelector("#bk-stay-level").value = h.level; }
     var picked = { lng: h.lng, lat: h.lat, address: h.address || "" };
+    mask._priceFrom = hotelOf().price_source || "manual";
     var results = mask.querySelector("#bk-stay-results");
     var hint = mask.querySelector("#bk-stay-hint");
 
     function syncHint() {
       var price = Number(mask.querySelector("#bk-stay-price").value) || 0;
+      var live = mask._priceFrom === "fliggy";
+      if (live) {
+        var ln = mask._liveNights || nights;
+        hint.textContent = price
+          ? "飞猪实时价 " + money(price) + "/晚，共 " + ln + " 晚合计 " + money(price * ln) + "。"
+          : "已选飞猪房源，价格以飞猪下单页为准。";
+        return;
+      }
       hint.textContent = price
         ? "价格是你自己填的，不是实时房价。合计 " + money(price * nights) + "（" + nights + " 晚）。"
         : "价格是你自己填的，不是实时房价。位置决定每天从哪儿出发。";
     }
     mask.querySelector("#bk-stay-price").addEventListener("input", syncHint);
     syncHint();
+
+    /* 飞猪实时价：价格是真的，但必须带日期——日期没填就先让人填 */
+    mask.querySelector("#bk-stay-live").addEventListener("click", function () {
+      var ci = mask.querySelector("#bk-stay-in").value;
+      var co = mask.querySelector("#bk-stay-out").value;
+      if (!ci || !co) { toast("先填入住和退房日期，实时价要按日期查"); return; }
+      results.innerHTML = '<div class="list-hint">正在查飞猪实时价…</div>';
+      api("/api/mcp", { method: "POST", body: {
+        jsonrpc: "2.0", id: 1, method: "tools/call",
+        params: { name: "hotel.quote", arguments: {
+          city: S.plan.destination, check_in: ci, check_out: co, limit: 8
+        } }
+      } }).then(function (r) {
+        var res = r.result || {};
+        if (res.isError) {
+          results.innerHTML = '<div class="list-hint">没查到实时价：' +
+            escapeHtml(((res.content || [])[0] || {}).text || "飞猪接口不可用") + "</div>";
+          return;
+        }
+        var d = res.structuredContent || {};
+        var items = d.items || [];
+        if (!items.length) { results.innerHTML = '<div class="list-hint">这几天没有可订房型。</div>'; return; }
+        results.innerHTML = items.map(function (it, i) {
+          var thumb = it.photo
+            ? '<img class="meal-th" src="' + escapeHtml(it.photo) + '" alt="" loading="lazy">'
+            : '<span class="meal-th ph">' + escapeHtml((it.name || "?").slice(0, 1)) + "</span>";
+          var meta = [];
+          if (it.score) { meta.push("★ " + it.score); }
+          if (it.star) { meta.push(it.star); }
+          if (it.nearby) { meta.push(it.nearby); }
+          return '<button class="bk-row stay-opt" data-live="' + i + '">' + thumb +
+            '<span class="meal-main"><b>' + escapeHtml(it.name) + "</b>" +
+            "<small>" + escapeHtml(meta.join(" · ") || it.address || "") + "</small></span>" +
+            '<span class="rating">' + escapeHtml(it.price_text || "") + "</span></button>";
+        }).join("");
+        mask._live = items;
+        mask._liveNights = d.nights || nights;
+        hint.textContent = "以上是飞猪 " + d.check_in + " 至 " + d.check_out + "、共 " +
+          mask._liveNights + " 晚的实时报价，点一条就填进来。";
+      }).catch(function (e) {
+        results.innerHTML = '<div class="list-hint">查询失败：' + escapeHtml(e.message) + "</div>";
+      });
+    });
 
     mask.querySelector("#bk-stay-go").addEventListener("click", function () {
       results.innerHTML = '<div class="list-hint">正在搜…</div>';
@@ -1363,6 +1425,19 @@
     results.addEventListener("click", function (e) {
       var row = e.target.closest(".bk-row");
       if (!row) { return; }
+      if (row.dataset.live != null) {
+        var live = (mask._live || [])[+row.dataset.live];
+        if (!live) { return; }
+        mask.querySelector("#bk-stay-name").value = live.name;
+        mask.querySelector("#bk-stay-addr").value = live.address || "";
+        if (live.price) { mask.querySelector("#bk-stay-price").value = live.price; }
+        if (live.url) { mask.querySelector("#bk-stay-url").value = live.url; }
+        picked = { lng: live.lng, lat: live.lat, address: live.address || "" };
+        mask.querySelectorAll(".bk-row").forEach(function (r) { r.classList.toggle("on", r === row); });
+        mask._priceFrom = "fliggy";
+        syncHint();
+        return;
+      }
       var it = (mask._items || [])[+row.dataset.i];
       if (!it) { return; }
       mask.querySelector("#bk-stay-name").value = it.name;
@@ -1388,7 +1463,9 @@
           check_in: f["bk-stay-in"], check_out: f["bk-stay-out"],
           price_per_night: price, room: f["bk-stay-room"], confirm: f["bk-stay-confirm"],
           url: f["bk-stay-url"], note: f["bk-stay-note"],
-          level: mask.querySelector("#bk-stay-level").value, price_estimated: false
+          level: mask.querySelector("#bk-stay-level").value,
+          price_estimated: mask._priceFrom !== "fliggy",
+          price_source: mask._priceFrom === "fliggy" ? "fliggy" : "manual"
         });
       });
       mask.remove();
