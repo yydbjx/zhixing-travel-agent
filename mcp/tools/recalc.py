@@ -11,13 +11,12 @@
 import copy
 
 from . import schedule
-from .itinerary import DAY_START, DINNER_FROM, LUNCH_FROM, MEAL_GAP, TRANSPORT_PER_DAY
+from .itinerary import DAY_START, MEAL_GAP, TRANSPORT_PER_DAY
 
 # 早到一会儿在门口等是正常的，等超过一小时就该换点——和排程时同一条线
 MAX_WAIT = 60
 ARRIVE_BUFFER = 30      # 下车到能开始玩，行李、出站、到酒店，按半小时算
 DEPART_BUFFER = 60      # 返程发车前 1 小时必须收队
-LUNCH_CUTOFF = 13 * 60
 LATE_LINE = 22 * 60
 
 
@@ -71,31 +70,64 @@ def _slot_of(arrive):
     return "晚上"
 
 
+def _day_rows(day):
+    """一天的条目按 seq 排好；老数据没有 seq 就按时刻补一份。
+
+    点位、餐、备注共用一条流水线：行组件只认 seq，不认时刻，
+    这样用户把餐厅拖到哪儿，顺序就留在哪儿。
+    """
+    groups = (("a", day.get("attractions") or []),
+              ("m", day.get("meals") or []),
+              ("n", day.get("notes") or []))
+    rows = [(kind, it) for kind, arr in groups for it in arr]
+    if not rows:
+        return []
+    if any(it.get("seq") is None for _kind, it in rows):
+        # 备注没有时刻，排在当天最后
+        def fallback(row):
+            kind, it = row
+            if kind == "n":
+                return 24 * 60 + 1
+            return schedule.parse_hm(it.get("arrival") or it.get("time") or "", 0)
+        for pos, (_kind, it) in enumerate(sorted(rows, key=fallback)):
+            it["seq"] = pos
+    rows.sort(key=lambda r: r[1].get("seq", 0))
+    for pos, (_kind, it) in enumerate(rows):
+        it["seq"] = pos
+    return rows
+
+
 def _items(day):
-    """渲染用的扁平列表。重算后必须重建，否则页面还显示旧时刻。"""
+    """渲染用的扁平列表，顺序跟页面一致。重算后必须重建，否则页面还显示旧时刻。"""
     items = []
-    for m in day.get("meals") or []:
-        items.append({
-            "time": m.get("time") or "", "slot": m.get("slot") or "",
-            "name": m.get("name") or "", "cat": "美食",
-            "cost": int(m.get("cost") or 0), "hours": 1,
-            "tip": "避开景区门口，往居民区走 300 米",
-            "lng": m.get("lng"), "lat": m.get("lat"),
-        })
-    for a in day.get("attractions") or []:
-        if a.get("skipped"):
-            continue
-        items.append({
-            "time": a.get("arrival") or a.get("time") or "",
-            "slot": a.get("slot") or "",
-            "name": a.get("name") or "",
-            "cat": "景点" if a.get("category") else "点位",
-            "cost": int(a.get("ticket_price") or 0),
-            "hours": round(float(a.get("visit_duration") or 0) / 60.0, 1),
-            "tip": a.get("address") or "",
-            "lng": a.get("lng"), "lat": a.get("lat"),
-        })
-    items.sort(key=lambda x: schedule.parse_hm(x["time"], 0))
+    for kind, it in _day_rows(day):
+        if kind == "a":
+            if it.get("skipped"):
+                continue
+            items.append({
+                "time": it.get("arrival") or it.get("time") or "",
+                "slot": it.get("slot") or "",
+                "name": it.get("name") or "",
+                "cat": "景点" if it.get("category") else "点位",
+                "cost": int(it.get("ticket_price") or 0),
+                "hours": round(float(it.get("visit_duration") or 0) / 60.0, 1),
+                "tip": it.get("address") or "",
+                "lng": it.get("lng"), "lat": it.get("lat"),
+            })
+        elif kind == "m":
+            items.append({
+                "time": it.get("time") or "", "slot": it.get("slot") or "",
+                "name": it.get("name") or "", "cat": "美食",
+                "cost": int(it.get("cost") or 0), "hours": 1,
+                "tip": "避开景区门口，往居民区走 300 米",
+                "lng": it.get("lng"), "lat": it.get("lat"),
+            })
+        else:
+            items.append({
+                "time": "", "slot": "备注", "name": it.get("text") or "",
+                "cat": "备注", "cost": 0, "hours": 0, "tip": "",
+                "lng": None, "lat": None,
+            })
     return items
 
 
@@ -231,7 +263,8 @@ def recompute(plan, home=None, transport=None):
         mode = transport or day.get("transportation") or "公交"
         day["transportation"] = mode
 
-        attrs = [a for a in (day.get("attractions") or []) if not a.get("skipped")]
+        rows = _day_rows(day)
+        attrs = [it for kind, it in rows if kind == "a" and not it.get("skipped")]
 
         prev = day.get("hotel_coord") or home
         if prev is None:
@@ -296,19 +329,21 @@ def recompute(plan, home=None, transport=None):
 
         day["attractions"] = kept
 
-        # 三餐只挪时刻，不重新选餐厅——用户没让系统换馆子
-        lunch_cursor = DAY_START
-        for a in kept:
-            if schedule.parse_hm(a["departure"], 0) <= LUNCH_CUTOFF:
-                lunch_cursor = schedule.parse_hm(a["departure"], 0)
-        lunch_at = max(lunch_cursor + MEAL_GAP, LUNCH_FROM)
-        last_dep = schedule.parse_hm(kept[-1]["departure"], 0) if kept else DAY_START
-        dinner_at = max(last_dep + MEAL_GAP, DINNER_FROM)
-        for m in day.get("meals") or []:
-            if m.get("type") == "lunch":
-                m["time"] = schedule.hm(lunch_at)
-            elif m.get("type") == "dinner":
-                m["time"] = schedule.hm(dinner_at)
+        # 三餐只补空时刻，不跟着景点重排挪动：餐厅是订好的时间，拖动只改显示顺序。
+        # 三种条目统一按 seq 落位，页面照着这个顺序画。
+        ordered = _day_rows(day)
+        fill = cursor
+        for kind, it in ordered:
+            if kind == "m":
+                if not it.get("time"):
+                    it["time"] = schedule.hm(max(fill + MEAL_GAP, DAY_START))
+                fill = schedule.parse_hm(it["time"], fill) + 60
+            elif kind == "a" and not it.get("skipped"):
+                fill = schedule.parse_hm(it.get("departure") or "", fill)
+        day["attractions"] = [it for kind, it in ordered if kind == "a"]
+        day["meals"] = [it for kind, it in ordered if kind == "m"]
+        if "notes" in day:
+            day["notes"] = [it for kind, it in ordered if kind == "n"]
 
         day["items"] = _items(day)
         day["note"] = _note(day, kept)

@@ -206,19 +206,23 @@ body.resizing { cursor: col-resize; user-select: none; }
 
 /* 行：对齐 TREK —— 左侧抓手 / 圆形缩略图 / 标题带分类小图标 /
    第二行「时间药丸 + 灰色地址」/ 悬停才露出的 上下箭头·圆钮·⋯ */
-.spot, .meal-row {
+.spot, .meal-row, .note-row {
   display: flex; align-items: center; gap: 8px; width: 100%; text-align: left;
   padding: 6px 4px 6px 0; margin: 0; border: 0; border-radius: 12px;
   background: none; position: relative; cursor: pointer;
   transition: background .15s ease;
 }
-.spot:hover, .meal-row:hover { background: var(--row-hover); }
+.spot:hover, .meal-row:hover, .note-row:hover { background: var(--row-hover); }
 .spot.sel { background: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--accent); }
+.note-row { background: color-mix(in srgb, #b08a3e 8%, transparent); }
+.row-name.note { font-weight: 500; color: var(--text-2); }
 .spot.dragging { opacity: .4; }
 
 .dp-grip { flex: none; width: 13px; display: grid; place-items: center; color: var(--muted);
   opacity: 0; cursor: grab; transition: opacity .15s ease; }
-.spot:hover .dp-grip, .spot:focus-visible .dp-grip { opacity: .55; }
+.spot:hover .dp-grip, .spot:focus-visible .dp-grip,
+.meal-row:hover .dp-grip, .meal-row:focus-visible .dp-grip,
+.note-row:hover .dp-grip, .note-row:focus-visible .dp-grip { opacity: .55; }
 body.dragging-now .dp-grip { cursor: grabbing; }
 
 .row-th { width: 32px; height: 32px; flex: none; border-radius: 50%; overflow: hidden;
@@ -251,8 +255,9 @@ body.dragging-now .dp-grip { cursor: grabbing; }
 .row-acts { display: flex; align-items: center; gap: 10px; padding-left: 4px; flex: none;
   max-width: 0; overflow: hidden; opacity: 0;
   transition: max-width .18s ease, opacity .15s ease, padding-left .18s ease; }
-.spot:hover .row-acts, .spot:focus-visible .row-acts, .spot.menu-open .row-acts,
-.meal-row:hover .row-acts, .meal-row:focus-visible .row-acts, .meal-row.menu-open .row-acts {
+.spot:hover .row-acts, .spot:focus-visible .row-acts,
+.meal-row:hover .row-acts, .meal-row:focus-visible .row-acts,
+.note-row:hover .row-acts, .note-row:focus-visible .row-acts {
   max-width: 132px; opacity: 1; }
 .dp-reorder { display: flex; gap: 1px; }
 .dp-reorder button { width: 14px; height: 16px; display: grid; place-items: center;
@@ -765,13 +770,6 @@ body.dragging-now .day-h, body.dragging-now .spot, body.dragging-now .prow { cur
   border: 1px dashed var(--line); background: none; color: var(--muted); font-size: 11.5px;
 }
 .day-add:hover { color: var(--accent); border-color: var(--accent); }
-.day-note {
-  display: block; width: 100%; text-align: left; margin: 0 0 7px; padding: 5px 8px;
-  border-radius: 8px; border: 1px dashed transparent; background: none;
-  color: var(--muted); font-size: 11.5px; line-height: 1.6; white-space: pre-wrap;
-}
-.day-note:hover { border-color: var(--line); color: var(--text-2); }
-.day-note.has { color: var(--text-2); border-color: var(--line-soft); background: var(--panel); }
 .day-note-edit {
   width: 100%; margin: 0 0 7px; padding: 6px 8px; border-radius: 8px;
   border: 1px solid var(--accent); background: var(--panel); color: var(--text);

@@ -330,7 +330,8 @@ def _meal_row(kind, clock, label, poi, fallback_name):
         return {"type": kind, "time": schedule.hm(clock), "slot": label,
                 "name": poi["name"], "cost": int(poi.get("cost") or MEAL_PRICE[kind]),
                 "address": poi.get("address") or "",
-                # 左栏那行要跟景点一样有张圆头像，没图就退回一个餐叉图标
+                # 左栏那行要跟景点一样有张圆头像、能点开详情
+                "poi_id": poi.get("id") or "",
                 "photos": (poi.get("photos") or [])[:3],
                 "rating": poi.get("rating"),
                 "lng": poi.get("lng"), "lat": poi.get("lat")}
@@ -584,6 +585,18 @@ def _schedule_days(ranked, want_types, meal_pool, weather, start, days,
             bits.append("行程较松，可按体力加一两个点位")
         note = "；".join(bits) or "按时间轴排好，点与点之间已留通勤时间"
 
+        # 一天的显示顺序（seq）：点位和餐按时刻交错。行组件靠它排，
+        # 不靠时刻，所以用户拖动之后顺序能留得住
+        merged = sorted(
+            [(schedule.parse_hm(a.get("arrival") or a.get("time") or "", 0), 0, i)
+             for i, a in enumerate(day_attr)]
+            + [(schedule.parse_hm(m.get("time") or "", 0), 1, i)
+               for i, m in enumerate(day_meals)],
+            key=lambda x: (x[0], x[1]))
+        for pos, (_t, _kind, i) in enumerate(merged):
+            (day_meals if _kind else day_attr)[i]["seq"] = pos
+        day_attr.sort(key=lambda a: a.get("seq", 0))
+        day_meals.sort(key=lambda m: m.get("seq", 0))
 
         plan_days.append({
             "index": d + 1, "date": ds,
