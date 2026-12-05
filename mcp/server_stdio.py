@@ -45,7 +45,7 @@ def handle(req):
         return protocol.ok(rid, {
             "protocolVersion": protocol.PROTOCOL_VERSION,
             "capabilities": {"tools": {"listChanged": False}},
-            "serverInfo": {"name": "zhixing-travel-agent", "version": "1.9.0"},
+            "serverInfo": {"name": "zhixing-travel-agent", "version": "2.0.0"},
         })
     if method == "tools/list":
         return protocol.ok(rid, {"tools": registry.list_tools()})

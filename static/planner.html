@@ -5,6 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>智行 · 行程工作台</title>
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<link rel="stylesheet" href="https://unpkg.com/leaflet.markercluster@1.5.3/dist/MarkerCluster.css">
+<link rel="stylesheet" href="https://unpkg.com/leaflet.markercluster@1.5.3/dist/MarkerCluster.Default.css">
 <link rel="stylesheet" href="/static/planner.css">
 </head>
 <body>
@@ -58,6 +60,10 @@
   <div class="stage" id="stage">
     <div class="map" id="map"></div>
     <div class="poi-cats" id="poi-cats"></div>
+    <button class="poi-area" id="poi-area" hidden>
+      <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M20 11a8 8 0 1 0-13.6 5.7M20 11v5M20 16h-5"></path></svg>
+      搜索此区域
+    </button>
     <div class="map-legend" id="map-legend"></div>
     <div class="hover-card" id="hover-card" hidden></div>
 
@@ -173,6 +179,7 @@
 </div>
 
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="https://unpkg.com/leaflet.markercluster@1.5.3/dist/leaflet.markercluster.js"></script>
 <script src="/static/planner.js"></script>
 </body>
 </html>

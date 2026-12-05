@@ -17,7 +17,10 @@ _SCHEMA_SEARCH = {
     "properties": {
         "city": {"type": "string", "description": "城市名，如「泉州」"},
         "keywords": {"type": "string", "description": "搜索词，如 博物馆/美食/公园/夜景"},
-        "limit": {"type": "integer", "description": "返回条数 1-25，默认 10"},
+        "limit": {"type": "integer", "description": "返回条数 1-50，默认 10；超过 25 会自动翻页"},
+        "near_lng": {"type": "number", "description": "地图中心经度，给了就按这个点周边搜"},
+        "near_lat": {"type": "number", "description": "地图中心纬度"},
+        "radius_m": {"type": "integer", "description": "周边搜索半径（米），配合 near_lng/near_lat 使用"},
     },
     "required": ["city", "keywords"],
 }
@@ -143,42 +146,76 @@ def _local(city, keywords, limit):
 @register("poi.search_places",
           "按关键词搜索城市内的真实地点（景点/餐饮/公园/夜景等），返回名称、地址、经纬度、评分、人均与照片。"
           "未配置高德 Key 时回退本地示例数据。", _SCHEMA_SEARCH)
-def search_places(city, keywords, limit=10):
+def search_places(city, keywords, limit=10, near_lng=None, near_lat=None, radius_m=None):
     city = (city or "").strip()
     keywords = (keywords or "").strip()
     if not city or not keywords:
         raise ToolError("city 与 keywords 都不能为空")
     try:
-        limit = max(1, min(int(limit or 10), 25))
+        limit = max(1, min(int(limit or 10), 50))
     except (TypeError, ValueError):
         limit = 10
 
     if not config.AMAP_KEY:
         return _local(match_city(city) or city, keywords, limit)
 
-    params = {
+    # 地图选一类要点亮一大片，25 条不够；高德单页上限 25，所以按需要翻页再合并。
+    base = {
         "key": config.AMAP_KEY, "keywords": keywords, "city": city,
-        "citylimit": "true", "offset": limit, "page": 1,
+        "citylimit": "true", "offset": 25,
         "extensions": "all", "output": "json",
     }
-    try:
-        data = get_json(config.AMAP_PLACE_URL, params)
-    except NetError as e:
-        raise ToolError("高德 POI 服务不可用：%s" % e)
+    if near_lng is not None and near_lat is not None:
+        try:
+            radius = max(500, min(int(radius_m or 5000), 50000))
+        except (TypeError, ValueError):
+            radius = 5000
+        base["location"] = "%.6f,%.6f" % (float(near_lng), float(near_lat))
+        base["radius"] = radius
 
-    # 10021 = CUQPS_HAS_EXCEEDED_THE_LIMIT，个人 Key 很容易触发，等一下重试一次比直接失败好
-    if str(data.get("infocode")) == "10021":
-        time.sleep(0.8)
+    items, seen = [], set()
+    page = 1
+    while len(items) < limit and page <= 2:
+        params = dict(base, page=page)
         try:
             data = get_json(config.AMAP_PLACE_URL, params)
         except NetError as e:
+            if items:      # 第二页失败不该把第一页的结果一起丢掉
+                break
             raise ToolError("高德 POI 服务不可用：%s" % e)
 
-    items = [_normalize(p) for p in (_check(data).get("pois") or []) if _s(p.get("name"))]
-    # 没坐标的点位对排程和地图都没用，直接剔掉
-    items = [i for i in items if i["lng"] is not None]
+        # 10021 = CUQPS_HAS_EXCEEDED_THE_LIMIT，个人 Key 很容易触发，等一下重试一次比直接失败好
+        if str(data.get("infocode")) == "10021":
+            time.sleep(0.8)
+            try:
+                data = get_json(config.AMAP_PLACE_URL, params)
+            except NetError:
+                break
+
+        try:
+            pois = _check(data).get("pois") or []
+        except ToolError:
+            if items:
+                break
+            raise
+
+        added = 0
+        for raw in pois:
+            p_ = _normalize(raw)
+            # 没坐标的点位对排程和地图都没用，直接剔掉
+            if not p_["name"] or p_["lng"] is None or p_["id"] in seen:
+                continue
+            seen.add(p_["id"])
+            items.append(p_)
+            added += 1
+        if added == 0 or len(pois) < 25:
+            break
+        page += 1
+        time.sleep(0.25)
+
     return {
         "city": city, "keywords": keywords, "source": "amap",
+        "near": bool(near_lng is not None and near_lat is not None),
         "count": len(items[:limit]), "items": items[:limit],
     }
 

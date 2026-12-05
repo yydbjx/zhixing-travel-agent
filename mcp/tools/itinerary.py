@@ -307,6 +307,7 @@ def _attr(p, info, slot):
         "departure": schedule.hm(info["depart"]),
         "slot": slot,
         "name": p["name"],
+        "poi_id": p.get("id") or "",
         "category": p.get("type") or "",
         "address": p.get("address") or "",
         "lng": p.get("lng"), "lat": p.get("lat"), "coord": p.get("coord"),

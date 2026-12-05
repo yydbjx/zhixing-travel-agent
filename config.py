@@ -36,7 +36,7 @@ BIND = os.environ.get("BIND", "127.0.0.1")
 DB_PATH = os.environ.get("DB_PATH", os.path.join(DATA_DIR, "zhixing.db"))
 
 APP_NAME = "智行 · 出行规划智能体"
-APP_VERSION = "1.9.0"
+APP_VERSION = "2.0.0"
 
 # 公开部署时用：关掉注册、改掉体验账号密码。默认保持本地演示的行为不变。
 DISABLE_SIGNUP = os.environ.get("DISABLE_SIGNUP", "0") == "1"
