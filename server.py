@@ -28,7 +28,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import config  # noqa: E402
 import db  # noqa: E402
 from agent import Agent  # noqa: E402
-from agent import attachments, guide, health, ics, pi_bridge, titler  # noqa: E402
+from agent import attachments, guide, health, ics, insight, pi_bridge, titler  # noqa: E402
 from mcp import protocol  # noqa: E402
 from mcp import registry  # noqa: E402
 from mcp.tools import recalc  # noqa: E402
@@ -315,6 +315,17 @@ class Handler(BaseHTTPRequestHandler):
 
         if method == "POST" and path == "/api/compare":
             return self._compare()
+
+        # 地点详情的「AI 参考」：只把高德字段喂给模型，让它写两句建议。
+        # 标注为生成内容，不冒充真实点评。
+        if method == "POST" and path == "/api/poi/insight":
+            body = self._body() or {}
+            if not (body.get("name") or "").strip():
+                return self._error(400, "缺少地点信息")
+            keys = ("id", "name", "type", "keytag", "rating", "cost",
+                    "open_time", "address", "tags")
+            poi = {k: body.get(k) for k in keys}
+            return self._json({"ok": True, "text": insight.summarize(poi)})
 
         if path.startswith("/api/trips/"):
             return self._trip_route(method, path, user)

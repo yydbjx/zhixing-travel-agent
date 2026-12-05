@@ -557,6 +557,10 @@ def main():
                               ("AC-76", "重算：预算四项求和一致")):
                 skip(cid, desc, "第一天已经没有点位可移动")
 
+        # AC-93 地点参考接口：没有名字要报 400，不能 500
+        code_ai, ai_res, _ = A.req("/api/poi/insight", "POST", {"id": "x"})
+        check("AC-93", "地点参考：缺名称返回 400 而不是 500", code_ai == 400, "code=%s" % code_ai)
+
         # AC-92 天数增删：住宿必须按「晚数 = 天数 - 1」重算，不能沿用旧值
         _, tr0, _ = A.req("/api/trips", "POST", {"plan": copy.deepcopy(base), "title": "天数控"})
         tid2 = (tr0 or {}).get("id")

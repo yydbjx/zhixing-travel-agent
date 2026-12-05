@@ -375,7 +375,7 @@
   /* ---------------- 地图 ---------------- */
   function initMap() {
     if (typeof L === "undefined") { return; }
-    S.map = L.map("map", { zoomControl: true, attributionControl: true }).setView([30, 112], 4);
+    S.map = L.map("map", { zoomControl: false, attributionControl: true }).setView([30, 112], 4);
     L.tileLayer("https://webrd0{s}.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=8&x={x}&y={y}&z={z}",
       { subdomains: "1234", maxZoom: 18, attribution: "© 高德地图" }).addTo(S.map);
     S.layer = L.layerGroup().addTo(S.map);
@@ -1224,39 +1224,187 @@
     });
   }
 
+  /* 高德 tag 里混着「堂食」「大排档」这类非菜品标签，展示前先筛掉 */
+  var TAG_NOISE = ["堂食", "外卖", "大排档", "停车", "免费停车", "收费停车", "wifi", "WiFi",
+    "可刷卡", "现金", "扫码点餐", "包间", "露天", "24小时", "深夜营业", "素菜", "清真",
+    "有包厢", "可停车", "小吃快餐"];
+
+  function dishTags(tags) {
+    return (tags || []).filter(function (t) {
+      return t && TAG_NOISE.indexOf(t) < 0 && t.length <= 12;
+    }).slice(0, 10);
+  }
+
+  function isDining(poi) {
+    var txt = (poi.type || "") + " " + (poi.keytag || "") + " " + (poi.name || "");
+    return /餐饮|美食|咖啡|茶|酒楼|餐厅|小吃|火锅|烧烤|面馆|饭店/.test(txt);
+  }
+
+  /* 图片灯箱：点缩略图或大图进来，左右翻、Esc 关 */
+  function openLightbox(photos, startIdx) {
+    if (!photos || !photos.length) { return; }
+    var i = Math.max(0, Math.min(startIdx || 0, photos.length - 1));
+    var old = $("lightbox");
+    if (old) { old.remove(); }
+
+    var el = document.createElement("div");
+    el.className = "lb";
+    el.id = "lightbox";
+    el.innerHTML = '<button class="lb-x" aria-label="关闭">✕</button>' +
+      (photos.length > 1 ? '<button class="lb-nav prev" aria-label="上一张">‹</button>' +
+        '<button class="lb-nav next" aria-label="下一张">›</button>' : "") +
+      '<img class="lb-img" alt="">' +
+      (photos.length > 1 ? '<div class="lb-count"></div>' : "");
+    document.body.appendChild(el);
+    var img = el.querySelector(".lb-img");
+    var count = el.querySelector(".lb-count");
+
+    function show(n) {
+      i = (n + photos.length) % photos.length;
+      img.src = photos[i];
+      if (count) { count.textContent = (i + 1) + " / " + photos.length; }
+    }
+    show(i);
+
+    el.addEventListener("click", function (e) {
+      if (e.target.closest(".lb-x") || e.target === el) { el.remove(); return; }
+      if (e.target.closest(".prev")) { show(i - 1); return; }
+      if (e.target.closest(".next")) { show(i + 1); }
+    });
+    el.tabIndex = -1;
+    el.focus();
+    el.addEventListener("keydown", function (e) {
+      // 必须拦住冒泡：document 上也有一层 Esc，会把灯箱和详情浮层一起关掉
+      if (e.key === "Escape") { e.stopPropagation(); e.preventDefault(); el.remove(); }
+      else if (e.key === "ArrowLeft") { e.preventDefault(); show(i - 1); }
+      else if (e.key === "ArrowRight") { e.preventDefault(); show(i + 1); }
+    });
+    return el;
+  }
+
   function openPlaceDetail(p) {
     if (!p) { return; }
     var mask = sheet("地点详情", '<div class="list-hint">读取详情…</div>');
     var box = mask.querySelector(".sheet-body");
+    var state = { d: {}, photos: [], idx: 0, insight: "" };
 
-    function paint(extra) {
-      var d = extra || {};
-      var photos = ((d.photos && d.photos.length) ? d.photos : (p.photos || []));
-      var open = d.open_time || p.open_time || "未取到";
+    function galleryHtml() {
+      var ps = state.photos;
+      if (!ps.length) { return ""; }
+      var thumbs = ps.length > 1
+        ? '<div class="pd-thumbs">' + ps.map(function (u, i) {
+            return '<button class="pd-thumb' + (i === 0 ? " on" : "") + '" data-lb="' + i + '">' +
+              '<img src="' + escapeHtml(u) + '" alt="" loading="lazy"></button>';
+          }).join("") + "</div>"
+        : "";
+      return '<div class="pd-gal">' +
+        '<button class="pd-main" data-lb="0" aria-label="放大查看">' +
+        '<img src="' + escapeHtml(ps[0]) + '" alt="">' +
+        (ps.length > 1 ? '<span class="pd-count">1 / ' + ps.length + "</span>" : "") +
+        '<span class="pd-zoom">点击放大</span></button>' + thumbs + "</div>";
+    }
+
+    function paint() {
+      var d = state.d;
+      var poi = d.name ? d : p;
+      var dining = isDining(poi);
+      var dishes = dining ? dishTags(d.tags) : dishTags(d.tags).slice(0, 6);
+      var open = d.open_week || d.open_time || p.open_time || "未取到";
       var phone = d.tel || p.tel || "";
+      var category = d.keytag || catOf(poi);
       var days = (S.plan.days || []).map(function (dd) {
         return '<button class="ghost" data-pdday="' + dd.index + '">加入 D' + dd.index + "</button>";
       }).join("");
-      box.innerHTML = '<div class="pd">' +
-        (photos[0] ? '<img class="pd-img" src="' + escapeHtml(photos[0]) + '" alt="">' : "") +
-        '<div class="pd-head"><b>' + escapeHtml(p.name) + "</b>" +
-        (p.rating ? '<span class="rating">★' + p.rating + "</span>" : "") + "</div>" +
-        '<div class="pd-meta">' + escapeHtml(catOf(p)) + "</div>" +
+
+      var scoreBits = [];
+      if (poi.rating) { scoreBits.push('<span class="pd-star">★ ' + poi.rating + "</span>"); }
+      if (d.cost || p.cost) { scoreBits.push('<span>人均 ¥' + (d.cost || p.cost) + "</span>"); }
+      if (category) { scoreBits.push("<span>" + escapeHtml(category) + "</span>"); }
+
+      box.innerHTML = '<div class="pd">' + galleryHtml() +
+        '<div class="pd-head"><b>' + escapeHtml(poi.name) + "</b>" +
+        (scoreBits.length ? '<div class="pd-score">' + scoreBits.join('<i class="dot">·</i>') + "</div>" : "") +
+        "</div>" +
         '<div class="pd-row"><span>地址</span><b>' + escapeHtml(d.address || p.address || "未取到") + "</b></div>" +
         '<div class="pd-row"><span>营业</span><b>' + escapeHtml(open) + "</b></div>" +
         (phone ? '<div class="pd-row"><span>电话</span><b>' + escapeHtml(phone) + "</b></div>" : "") +
-        '<div class="pd-acts">' + days + '<button class="primary" data-pdmap="1">在地图上看</button></div>' +
-        "</div>";
+        (dishes.length ? '<div class="pd-sec"><h5>' + (dining ? "食客常点" : "常见标签") + "</h5>" +
+          '<div class="pd-chips">' + dishes.map(function (t) {
+            return '<span class="pd-chip">' + escapeHtml(t) + "</span>";
+          }).join("") + "</div></div>" : "") +
+        '<div class="pd-sec"><h5>口碑</h5>' + reviewHtml(poi) + "</div>" +
+        '<div class="pd-acts">' + days +
+        '<button class="primary" data-pdmap="1">在地图上看</button>' +
+        (poi.id ? '<a class="ghost pd-link" href="https://www.amap.com/detail/' +
+          encodeURIComponent(poi.id) + '" target="_blank" rel="noopener">看真实评价 ↗</a>' : "") +
+        "</div></div>";
+      bindGallery();
     }
 
+    /* 真实点评正文高德基本不返回；有就照登，没有就只摆数字 + 给官方入口 */
+    function reviewHtml(poi) {
+      var reviews = (state.d.reviews || []).filter(function (r) { return r && r.content; });
+      var list = reviews.length
+        ? '<div class="pd-revs">' + reviews.map(function (r) {
+            return '<div class="pd-rev"><p>' + escapeHtml(r.content) + "</p><small>" +
+              escapeHtml([r.author || "匿名", (r.time || "").slice(0, 10)].filter(Boolean).join(" · ")) +
+              "</small></div>";
+          }).join("") + "</div>"
+        : "";
+      var bits = [];
+      if (poi.rating) { bits.push("高德评分 " + poi.rating + " 分（满分 5）"); }
+      if (state.d.cost || poi.cost) { bits.push("人均约 " + (state.d.cost || poi.cost) + " 元"); }
+      if (state.d.keytag) { bits.push("分类属「" + state.d.keytag + "」"); }
+      var txt = bits.length ? '<p class="pd-note">' + escapeHtml(bits.join("，")) + "。</p>" : "";
+      return list + txt +
+        (reviews.length ? ""
+          : '<p class="pd-note muted">高德开放接口不提供点评正文，真实评价请看上面的入口。</p>') +
+        '<div class="pd-ai" id="pd-ai">' +
+        (state.insight
+          ? '<p class="pd-ai-txt">' + escapeHtml(state.insight) + "</p>"
+          : '<button class="ghost" data-ai="1">要一段 AI 参考</button>') +
+        '<small class="pd-ai-tag">AI 生成 · 仅基于上面的字段，不是真实点评</small></div>';
+    }
+
+    function bindGallery() {
+      var roots = [box].filter(Boolean);
+      roots.forEach(function (root) {
+        root.querySelectorAll("[data-lb]").forEach(function (btn) {
+          btn.addEventListener("click", function () {
+            var i = +btn.dataset.lb;
+            state.idx = i;
+            var main = box.querySelector(".pd-main img");
+            var live = box.querySelector(".pd-main");
+            if (live && btn.classList.contains("pd-thumb")) {
+              if (main) { main.src = state.photos[i]; }
+              var c = box.querySelector(".pd-count");
+              if (c) { c.textContent = (i + 1) + " / " + state.photos.length; }
+              box.querySelectorAll(".pd-thumb").forEach(function (t) {
+                t.classList.toggle("on", +t.dataset.lb === i);
+              });
+              if (live.dataset.lb !== undefined) { live.dataset.lb = String(i); }
+              return;
+            }
+            openLightbox(state.photos, i);
+          });
+        });
+      });
+    }
+
+    state.photos = (p.photos || []).slice();
     paint();
+
     if (p.id) {
       api("/api/mcp", { method: "POST", body: {
         jsonrpc: "2.0", id: 1, method: "tools/call",
         params: { name: "poi.get_detail", arguments: { poi_id: p.id } }
       } }).then(function (r) {
         var d = (r.result || {}).structuredContent || {};
-        if (d && d.name) { paint(d); }
+        if (d && d.name) {
+          state.d = d;
+          state.photos = (d.photos && d.photos.length) ? d.photos : state.photos;
+          paint();
+        }
       }).catch(function () { /* 详情取不到就用手上的字段 */ });
     }
 
@@ -1270,6 +1418,25 @@
       if (e.target.closest("[data-pdmap]")) {
         mask.remove();
         if (p.lng != null && S.map) { S.map.setView(spotLatLng(p), 15); }
+        return;
+      }
+      var ai = e.target.closest("[data-ai]");
+      if (ai) {
+        ai.disabled = true;
+        ai.textContent = "正在生成…";
+        var poi = state.d.name ? state.d : p;
+        api("/api/poi/insight", { method: "POST", body: {
+          id: poi.id, name: poi.name, type: poi.type, keytag: state.d.keytag || poi.keytag,
+          rating: poi.rating, cost: poi.cost, open_time: state.d.open_time || poi.open_time,
+          address: poi.address, tags: state.d.tags || []
+        } }).then(function (r) {
+          if (!r.text) { ai.disabled = false; ai.textContent = "AI 暂时没生成，再试一次"; return; }
+          state.insight = r.text;
+          paint();
+        }).catch(function () {
+          ai.disabled = false;
+          ai.textContent = "生成失败，点这里重试";
+        });
       }
     });
   }
@@ -1774,19 +1941,16 @@
   }
 
   function placeDock() {
+    // 胶囊固定在窗口正中：面板怎么开合都不动它，这是用户明确要的
     var dock = $("pill-dock");
-    var span = mapSpan();
-    var mid = span.left + span.room / 2;
-    var legend = $("map-legend");
-    if (legend) { legend.style.left = mid + "px"; }
-    if (!dock) { return; }
-    if (window.innerWidth <= 900) {
+    if (dock) {
       dock.style.left = "50%";
       dock.style.width = "";
-      return;
     }
-    dock.style.width = Math.min(560, span.room - 32) + "px";
-    dock.style.left = mid + "px";
+    // 图例仍然跟着地图可见区域走，它本来就属于地图
+    var span = mapSpan();
+    var legend = $("map-legend");
+    if (legend) { legend.style.left = (span.left + span.room / 2) + "px"; }
   }
 
   function toggleCollapse(side) {
@@ -2104,6 +2268,8 @@
         return;
       }
       if (e.key !== "Escape") { return; }
+      var lb = $("lightbox");
+      if (lb) { lb.remove(); return; }
       if (openMenu) { closeMenu(); return; }
       var masks = $$(".sheet-mask");
       if (masks.length) { masks[masks.length - 1].remove(); return; }

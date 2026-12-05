@@ -94,6 +94,15 @@ def _normalize(p):
     biz = p.get("biz_ext") if isinstance(p.get("biz_ext"), dict) else {}
     photos = [x.get("url") for x in (p.get("photos") or [])
               if isinstance(x, dict) and x.get("url")]
+    # 高德把「食客常点」放在 tag 里（逗号分隔），菜系放在 keytag。
+    # 这两个字段是详情页「特色菜」唯一的真实来源，不能扔。
+    tags = [x.strip() for x in (_s(p.get("tag")) or "").split(",") if x.strip()]
+    reviews = []
+    for r in p.get("featured_reviews") or []:
+        if isinstance(r, dict) and r.get("content"):
+            reviews.append({"content": _s(r.get("content")),
+                            "author": _s(r.get("user_name") or r.get("username")),
+                            "time": _s(r.get("time") or r.get("create_time"))})
     return {
         "id": _s(p.get("id")),
         "name": _s(p.get("name")),
@@ -104,9 +113,13 @@ def _normalize(p):
         "rating": _num(biz.get("rating")),
         "cost": _num(biz.get("cost")),
         "open_time": _s(biz.get("open_time")),
+        "open_week": _s(biz.get("opentime2")),
         "tel": _s(p.get("tel")),
         "photos": photos,
         "district": _s(p.get("adname")),
+        "keytag": _s(p.get("keytag")),
+        "tags": tags[:24],
+        "reviews": reviews[:5],
     }
 
 
