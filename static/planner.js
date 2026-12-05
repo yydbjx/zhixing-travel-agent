@@ -169,7 +169,7 @@
       S.plan = t.plan || {};
       S.plan.__tripId = t.id;
       S.sessionId = t.session_id || null;
-      S.sel = null; S.change = null; S.hist = [];
+      S.sel = null; S.change = null; S.hist = []; S.dayScope = null;
       S.multi = { on: false, side: null, pick: {} };
       document.body.classList.remove("multi");
       S.lastSaved = String(t.updated_at || "").slice(11, 16);
@@ -205,6 +205,8 @@
     renderPool();
     renderBulks();
     renderCats();
+    renderScope();
+    syncRoutesBtn();
     if (ok) { mapPaint(fit); } else { mapClear(); }
   }
 
@@ -507,11 +509,13 @@
 
   function initMap() {
     if (typeof L === "undefined") { return; }
+    try { S.routesOn = localStorage.getItem("zx-routes") === "1"; } catch (e) { S.routesOn = false; }
     S.map = L.map("map", { zoomControl: false, attributionControl: true }).setView([30, 112], 4);
     S.map.on("movestart zoomstart", hideHoverCard);
     L.tileLayer("https://webrd0{s}.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=8&x={x}&y={y}&z={z}",
       { subdomains: "1234", maxZoom: 18, attribution: "© 高德地图" }).addTo(S.map);
     S.layer = L.layerGroup().addTo(S.map);
+    S.routeLayer = L.layerGroup().addTo(S.map);   // 预订路线（去程/返程）
     // 探索结果动辄 50 个，全铺开会糊成一片，按距离聚合；放大到 16 级自动散开
     S.exploreLayer = (typeof L.markerClusterGroup === "function")
       ? L.markerClusterGroup({ maxClusterRadius: 46, showCoverageOnHover: false,
@@ -609,7 +613,114 @@
     });
     $("map-legend").innerHTML = legend.join("");
     if (fit && bounds.length) { S.map.fitBounds(bounds, { padding: [40, 40] }); }
+    drawRoutes();
   }
+
+  /* ---------------- 预订路线：去程 / 返程 ----------------
+     TREK 的「显示所有预订路线」：把带端点的预订画成地图上的线。
+     我们的预订是大交通（去程/返程），车站/机场的名字有、坐标没有，
+     所以按「高铁→站 / 飞机→机场」补个后缀去地理编码，结果存 localStorage。 */
+  function geoCache() {
+    if (!S.geo) {
+      try { S.geo = JSON.parse(localStorage.getItem("zx-geo") || "{}"); }
+      catch (e) { S.geo = {}; }
+    }
+    return S.geo;
+  }
+
+  function geocodeName(name, city, cb) {
+    var cache = geoCache();
+    if (cache[name]) { cb(cache[name]); return; }
+    api("/api/mcp", { method: "POST", body: {
+      jsonrpc: "2.0", id: 1, method: "tools/call",
+      params: { name: "poi.geocode", arguments: { address: name, city: city } }
+    } }).then(function (r) {
+      var d = (r.result || {}).structuredContent || {};
+      if (d.lng == null) { cb(null); return; }
+      cache[name] = [d.lng, d.lat];
+      try { localStorage.setItem("zx-geo", JSON.stringify(cache)); } catch (e) { /* 忽略 */ }
+      cb(cache[name]);
+    }).catch(function () { cb(null); });
+  }
+
+  function stationName(leg, which) {
+    // 去程找「到站」，返程找「出发站」；高铁接「站」，飞机接「机场」
+    var city = which === "in" ? leg.to : leg.from;
+    if (!city) { return null; }
+    var mode = leg.mode || "";
+    var tail = /飞机|航班|航空/.test(mode) ? "机场" : /高铁|动车|火车|城际|普速/.test(mode) ? "站" : "";
+    return city + tail;
+  }
+
+  function drawRoutes() {
+    if (!S.map || !S.routeLayer) { return; }
+    S.routeLayer.clearLayers();
+    var gen = (S.routeGen = (S.routeGen || 0) + 1);
+    if (!S.routesOn || !hasPlan()) { syncRoutesBtn(); return; }
+    var t = S.plan.travel || {};
+    var days = S.plan.days || [];
+    var city = S.plan.destination;
+
+    var firstStop = null;
+    ((days[0] || {}).attractions || []).forEach(function (a) {
+      if (!firstStop && a.lng != null && !a.skipped) { firstStop = a; }
+    });
+    var lastDay = days[days.length - 1];
+    var lastStop = null;
+    if (lastDay) {
+      (lastDay.attractions || []).forEach(function (a) {
+        if (a.lng != null && !a.skipped) { lastStop = a; }
+      });
+    }
+    var hotel = hotelOf();
+    var arriveAt = firstStop ? spotLatLng(firstStop)
+      : (hotel.lng != null ? [hotel.lat, hotel.lng] : null);
+    var leaveFrom = lastStop ? spotLatLng(lastStop)
+      : (hotel.lng != null ? [hotel.lat, hotel.lng] : null);
+
+    function link(from, to, color, label) {
+      if (!from || !to) { return; }
+      L.polyline([from, to], { color: color, weight: 3, opacity: .8,
+        dashArray: "1 8", lineCap: "round" })
+        .addTo(S.routeLayer)
+        .bindTooltip(label, { sticky: true, className: "route-tip" });
+    }
+
+    var inLeg = t.in || {}, outLeg = t.out || {};
+    if (inLeg.code || inLeg.arrive) {
+      var nameIn = stationName(inLeg, "in");
+      geocodeName(nameIn, city, function (pt) {
+        if (!S.routesOn || gen !== S.routeGen || !pt) { return; }
+        link(pt, arriveAt, "#2e6e8e", "去程 " + (inLeg.code || "") + "："
+          + nameIn + " → " + (arriveAt === null ? "" : (firstStop ? firstStop.name : (hotel.name || "住宿"))));
+      });
+    }
+    if (outLeg.code || outLeg.depart) {
+      var nameOut = stationName(outLeg, "out");
+      geocodeName(nameOut, city, function (pt) {
+        if (!S.routesOn || gen !== S.routeGen || !pt) { return; }
+        link(leaveFrom, pt, "#8a5a9e", "返程 " + (outLeg.code || "") + "："
+          + (lastStop ? lastStop.name : (hotel.name || "住宿")) + " → " + nameOut);
+      });
+    }
+    syncRoutesBtn();
+  }
+
+  function routesAvailable() {
+    if (!hasPlan()) { return false; }
+    var t = S.plan.travel || {};
+    return Boolean((t.in && (t.in.code || t.in.arrive)) || (t.out && (t.out.code || t.out.depart)));
+  }
+
+  function syncRoutesBtn() {
+    var btn = $("btn-routes");
+    if (!btn) { return; }
+    btn.hidden = !routesAvailable();
+    btn.classList.toggle("on", !!S.routesOn);
+    btn.setAttribute("aria-pressed", S.routesOn ? "true" : "false");
+    btn.title = S.routesOn ? "隐藏所有预订路线" : "显示所有预订路线";
+  }
+
 
   /* 点位 / 餐 对象转成详情需要的形状 */
   function spotAsPoi(a) {
@@ -772,6 +883,39 @@
     paintSelection();
   }
 
+  /* 整趟视野：全部点位 + 住宿一起取景（TREK 的「显示整趟行程」） */
+  function fitAll() {
+    if (!S.map || !hasPlan()) { return; }
+    var pts = [];
+    (S.plan.days || []).forEach(function (d) {
+      (d.attractions || []).forEach(function (a) {
+        if (a.lng != null) { pts.push(spotLatLng(a)); }
+      });
+      (d.meals || []).forEach(function (m) {
+        if (m.lng != null) { pts.push([m.lat, m.lng]); }
+      });
+    });
+    var h = hotelOf();
+    if (h.lng != null) { pts.push([h.lat, h.lng]); }
+    if (pts.length) { S.map.fitBounds(L.latLngBounds(pts), { padding: [50, 50], maxZoom: 14 }); }
+  }
+
+  /* 只看某天：地图对准这天，右栏也只列这天的点位；点 chip 的 × 回整趟 */
+  function setScope(dayIdx) {
+    S.dayScope = dayIdx == null ? null : +dayIdx;
+    renderScope();
+    renderPool();
+    if (S.dayScope == null) { fitAll(); } else { fitDay(S.dayScope); }
+  }
+
+  function renderScope() {
+    var chip = $("scope-chip");
+    if (!chip) { return; }
+    if (S.dayScope == null || !dayOf(S.dayScope)) { chip.hidden = true; return; }
+    chip.hidden = false;
+    $("scope-chip-text").textContent = "仅显示 D" + S.dayScope;
+  }
+
   /* ---------------- 标记悬停卡（跟随光标，不接指针） ---------------- */
   function hoverHtml(a) {
     var photo = (a.photos || [])[0];
@@ -923,6 +1067,18 @@
         out.push(p);
       });
     }
+    // 只看某天时，这天的点位必须出现——哪怕它们不在候选池里
+    if (S.dayScope != null) {
+      var sd = dayOf(S.dayScope);
+      (sd ? sd.attractions || [] : []).forEach(function (a) {
+        if (a.skipped) { return; }
+        push([{
+          name: a.name, type: a.category || "", address: a.address || "",
+          lng: a.lng, lat: a.lat, photos: a.photos || [], rating: a.rating,
+          cost: a.ticket_price, open_time: a.open_time
+        }]);
+      });
+    }
     push(S.pool);
     push(exploreUnion());
     return out;
@@ -930,11 +1086,19 @@
 
   function poolList() {
     var q = S.q.trim().toLowerCase();
+    // 只看某天：拿这一天的点位名单做白名单
+    var scopeNames = null;
+    if (S.dayScope != null) {
+      var sd = dayOf(S.dayScope);
+      scopeNames = {};
+      (sd ? sd.attractions || [] : []).forEach(function (a) { scopeNames[a.name] = 1; });
+    }
     var list = poolBase().filter(function (p) {
       if (S.tab === "food" && !isFood(p)) { return false; }
       var at = plannedAt(p.name);
       if (S.show === "unplanned" && at) { return false; }
       if (S.show === "planned" && !at) { return false; }
+      if (scopeNames && !scopeNames[p.name]) { return false; }
       if (S.cat !== "all" && catOf(p) !== S.cat) { return false; }
       var on = activeCats();
       if (on.length && on.indexOf(p.__cat || catKeyOf(p)) < 0) { return false; }
@@ -974,7 +1138,9 @@
     }
     var list = poolList();
     if (!list.length) {
-      box.innerHTML = '<div class="list-hint">没有符合条件的地点。<br>换个关键词，或把筛选放宽。</div>';
+      box.innerHTML = '<div class="list-hint">' + (S.dayScope != null
+        ? "D" + S.dayScope + " 之外没有别的点位。<br>点上面的 × 显示整趟行程。"
+        : "没有符合条件的地点。<br>换个关键词，或把筛选放宽。") + "</div>";
       return;
     }
     var multi = S.multi.on && S.multi.side === "pool";
@@ -3060,6 +3226,9 @@
         return;
       }
 
+      var scopeChip = e.target.closest("#scope-chip");
+      if (scopeChip) { setScope(null); return; }
+
       var noteAdd = e.target.closest("[data-noteadd]");
       if (noteAdd) { addNote(+noteAdd.dataset.noteadd); return; }
 
@@ -3094,7 +3263,11 @@
       var dayMore = e.target.closest("[data-daymenu]");
       if (dayMore) { dayMenu(dayMore, +dayMore.dataset.daymenu); return; }
       var head = e.target.closest("[data-dayhead]");
-      if (head) { fitDay(+head.dataset.dayhead); return; }
+      if (head) {
+        var hi = +head.dataset.dayhead;
+        setScope(S.dayScope === hi ? null : hi);
+        return;
+      }
 
       // 点行本身：点位选中并定位，餐厅开详情，备注就地改
       var rowEl = e.target.closest("[data-seq]");
@@ -3216,6 +3389,14 @@
     $("poi-cats").addEventListener("click", function (e) {
       var b = e.target.closest("[data-cat]");
       if (b) { toggleCat(b.dataset.cat); }
+    });
+
+    $("scope-chip").addEventListener("click", function () { setScope(null); });
+
+    $("btn-routes").addEventListener("click", function () {
+      S.routesOn = !S.routesOn;
+      try { localStorage.setItem("zx-routes", S.routesOn ? "1" : "0"); } catch (e) { /* 忽略 */ }
+      drawRoutes();
     });
 
     $("btn-day-mode").addEventListener("click", function () { toggleMulti("days"); });

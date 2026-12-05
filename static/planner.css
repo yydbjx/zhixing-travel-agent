@@ -175,6 +175,8 @@ body.resizing { cursor: col-resize; user-select: none; }
 .ph-icon { width: 26px; height: 26px; display: grid; place-items: center; flex: none;
   background: none; border: 1px solid transparent; border-radius: 7px; color: var(--muted); font-size: 14px; }
 .ph-icon:hover { background: var(--panel-2); color: var(--text); border-color: var(--line); }
+.ph-icon.on { background: var(--accent-soft); border-color: var(--accent); color: var(--accent-2); }
+.ph-icon[hidden] { display: none; }
 
 /* ---------- 左栏：行程（TREK 式天卡） ---------- */
 .pbody { flex: 1; min-height: 0; overflow-y: auto; padding: 10px 10px 96px; }
@@ -370,6 +372,11 @@ html[data-theme="dark"] .map-legend { background: rgba(18, 27, 45, .92); }
 .poi-area:not([hidden]) ~ .map-legend { top: 96px; }
 .leaflet-container { font-family: var(--font); }
 .leaflet-control-zoom a { border-radius: 6px !important; }
+/* 预订路线的悬浮说明 */
+.leaflet-tooltip.route-tip {
+  background: var(--panel); color: var(--text-2); border: 1px solid var(--line);
+  box-shadow: 0 6px 18px var(--shadow); font-size: 11px; padding: 4px 8px;
+}
 
 /* ---------- 右栏：地点 ---------- */
 .places-head { flex: none; display: flex; flex-direction: column; gap: 8px; padding: 10px;
@@ -378,6 +385,15 @@ html[data-theme="dark"] .map-legend { background: rgba(18, 27, 45, .92); }
   background: var(--panel); color: var(--text); font-size: 12.5px; font-weight: 600; }
 .add-place span { color: var(--accent); margin-right: 4px; }
 .add-place:hover { border-color: var(--accent); }
+/* 只看某天时冒出来的提示：点它就回整趟（TREK 的「显示整趟行程」） */
+.scope-chip {
+  display: flex; align-items: center; gap: 6px; align-self: flex-start;
+  padding: 4px 9px; border-radius: 999px; font-size: 11.5px;
+  background: var(--accent-soft); border: 1px solid var(--accent); color: var(--accent-2);
+}
+.scope-chip i { font-style: normal; font-size: 13px; line-height: 1; opacity: .7; }
+.scope-chip:hover i { opacity: 1; }
+.scope-chip[hidden] { display: none; }
 .searchrow { display: flex; gap: 6px; align-items: center; }
 .search { flex: 1; display: flex; align-items: center; gap: 6px; height: 32px; padding: 0 9px;
   background: var(--panel); border: 1px solid var(--line); border-radius: 9px; color: var(--muted); min-width: 0; }

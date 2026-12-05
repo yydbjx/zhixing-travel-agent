@@ -79,6 +79,9 @@
           <button class="ph-icon" id="btn-day-mode" title="批量选择点位" aria-label="批量选择">
             <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7l2 2 3-3M4 15l2 2 3-3"></path><path d="M12 8h8M12 16h8"></path></svg>
           </button>
+          <button class="ph-icon" id="btn-routes" title="显示所有预订路线" aria-label="显示所有预订路线" aria-pressed="false" hidden>
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="5" cy="18.5" r="2"></circle><circle cx="19" cy="5.5" r="2"></circle><path d="M7 18.5h5a3.5 3.5 0 0 0 3.5-3.5V9A3.5 3.5 0 0 1 17 5.5"></path></svg>
+          </button>
         </div>
       </div>
       <div class="pbody" id="days-body"></div>
@@ -95,6 +98,9 @@
       <div class="places-head">
         <button class="add-place" id="btn-add-place">
           <span>＋</span> 添加地点 / 活动
+        </button>
+        <button class="scope-chip" id="scope-chip" title="显示整趟行程" hidden>
+          <span id="scope-chip-text"></span><i aria-hidden="true">×</i>
         </button>
         <div class="searchrow">
           <label class="search">
