@@ -767,6 +767,39 @@ def main():
                   d1.get("transportation"), d1.get("mode")))
         A.req("/api/trips/%s" % t97, "DELETE")
 
+    # AC-98 大交通 booking：状态 / 多段 / 旅客 / 附件，且约束跟着段走
+    if tid:
+        _, tb98, _ = A.req("/api/trips", "POST",
+                           {"plan": copy.deepcopy(base), "title": "验收-大交通"})
+        t98 = tb98.get("id")
+        _, g98, _ = A.req("/api/trips/%s" % t98)
+        p98 = (g98 or {}).get("plan") or {}
+        p98["bookings"] = [{
+            "id": "in", "kind": "in", "status": "confirmed", "day": 1,
+            "mode": "高铁", "code": "G1", "from": "广州南", "to": "泉州",
+            "depart": "08:00", "arrive": "10:30",
+            "travelers": ["张三", "李四"],
+            "files": [{"name": "行程单", "url": "https://example.com/t"}],
+            "segments": [{"from": "广州南", "to": "长沙南",
+                          "depart": "08:00", "arrive": "10:30", "code": "G1"}],
+        }]
+        A.req("/api/trips/%s" % t98, "PATCH", {"plan": p98})
+        _, f98, _ = A.req("/api/trips/%s" % t98)
+        fp = (f98 or {}).get("plan") or {}
+        bk = (fp.get("bookings") or [{}])[0]
+        spots98 = [a for d in fp.get("days") or [] for a in d.get("attractions") or []]
+        src98 = {a.get("transit_source") for a in spots98}
+        check("AC-98", "大交通：状态/多段/旅客/附件落库且约束取末段时刻",
+              bk.get("status") == "confirmed" and len(bk.get("segments") or []) == 1
+              and bk.get("travelers") == ["张三", "李四"] and len(bk.get("files") or []) == 1
+              and (fp.get("travel") or {}).get("in", {}).get("arrive") == "10:30"
+              and (fp.get("days") or [{}])[0].get("start_at") == "11:00",
+              "status=%s segs=%s start=%s" % (bk.get("status"), len(bk.get("segments") or []),
+                                              (fp.get("days") or [{}])[0].get("start_at")))
+        check("AC-99", "通勤：每段标出真实路线 / 估算来源",
+              src98 and src98 <= {"route", "estimate"}, "sources=%s" % sorted(x for x in src98 if x))
+        A.req("/api/trips/%s" % t98, "DELETE")
+
     # ---------- 汇总 ----------
     print("\n" + "=" * 56)
     print("通过 %d 项，失败 %d 项，跳过 %d 项" % (len(passed), len(failed), len(skipped)))

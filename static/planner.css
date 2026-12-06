@@ -343,6 +343,63 @@ body.dragging-now .dp-grip { cursor: grabbing; }
 .hleg.own { color: var(--accent-2); }
 .hleg.own svg { opacity: .75; }
 
+
+/* ---------- 大交通卡（booking）：状态 / 多段 / 可拖 ---------- */
+.day-bk { display: flex; flex-direction: column; gap: 6px; margin: 1px 0 7px; }
+.day-bk.out { margin: 7px 0 1px; }
+.trip-leg { cursor: grab; }
+.trip-leg.dragging { opacity: .4; }
+.trip-leg.s-todo { border-style: dashed; }
+.trip-leg.s-confirmed { border-color: color-mix(in srgb, #2f7d4f 55%, var(--line)); }
+.trip-leg.s-cancelled { opacity: .6; }
+.trip-leg.s-cancelled .tl-main b { text-decoration: line-through; }
+
+.tl-status {
+  flex: none; font-size: 9.5px; line-height: 1.6; padding: 0 6px; border-radius: 999px;
+  border: 1px solid var(--line); color: var(--muted);
+}
+.tl-status.confirmed { color: #2f7d4f; border-color: color-mix(in srgb, #2f7d4f 45%, var(--line));
+  background: color-mix(in srgb, #2f7d4f 10%, transparent); }
+.tl-status.cancelled { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 40%, var(--line)); }
+html[data-theme="dark"] .tl-status.confirmed { color: #59d09b; }
+
+.tl-seg {
+  flex-basis: 100%; font-size: 10.5px; color: var(--muted);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.trip-leg .tl-main { row-gap: 3px; }
+.tl-map {
+  flex: none; width: 26px; height: 26px; border-radius: 999px; display: grid; place-items: center;
+  background: var(--panel); border: 1px solid var(--line); color: var(--accent-2);
+}
+.tl-map:hover { border-color: var(--accent); background: var(--accent-soft); }
+.trip-leg .tl-status { align-self: center; }
+
+/* 中转段编辑 */
+.bk-segs { display: flex; flex-direction: column; gap: 6px; margin-bottom: 6px; }
+.seg-row { display: grid; grid-template-columns: 1fr 1fr 0.9fr 0.9fr 0.9fr 0.8fr 22px; gap: 5px; align-items: center; }
+.seg-row input {
+  min-width: 0; padding: 6px 7px; border: 1px solid var(--line); border-radius: 7px;
+  background: var(--panel); color: var(--text); font-size: 11.5px;
+}
+.seg-del {
+  width: 22px; height: 26px; border: 0; background: none; color: var(--muted);
+  border-radius: 6px; font-size: 12px;
+}
+.seg-del:hover { background: var(--panel-2); color: var(--warn); }
+.bk-addseg {
+  align-self: flex-start; border: 1px dashed var(--line); border-radius: 7px;
+  background: none; color: var(--accent-2); font-size: 11.5px; padding: 4px 9px;
+}
+.bk-addseg:hover { border-color: var(--accent); }
+
+/* 通勤胶囊里的「估」：公交/地铁以及退化成估算的段 */
+.leg-est {
+  font-style: normal; font-size: 9px; line-height: 1.5; padding: 0 4px; border-radius: 999px;
+  border: 1px solid var(--line); color: var(--muted); opacity: .85;
+}
+
 /* 段胶囊：线—胶囊—线，常态就是可点的控件（对齐 TREK 的 RouteConnector）。
    继承态是虚描边 + 灰字；单独指定过的是实描边 + 主色，右上一个小圆点。 */
 .leg {

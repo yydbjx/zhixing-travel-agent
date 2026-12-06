@@ -5,6 +5,7 @@
 
 # 运行时数据（含用户密码哈希，绝不入库）
 data/*.db
+data/route_cache.json
 data/*.db-wal
 data/*.db-shm
 data/zhixing.db

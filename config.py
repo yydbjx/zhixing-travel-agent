@@ -36,7 +36,7 @@ BIND = os.environ.get("BIND", "127.0.0.1")
 DB_PATH = os.environ.get("DB_PATH", os.path.join(DATA_DIR, "zhixing.db"))
 
 APP_NAME = "智行 · 出行规划智能体"
-APP_VERSION = "2.8.0"
+APP_VERSION = "2.9.0"
 
 # 飞猪（FlyAI）实时房价：CLI 自己也会读 ~/.flyai/config.json，这里只是允许用环境变量覆盖
 FLYAI_API_KEY = os.environ.get("FLYAI_API_KEY", "")

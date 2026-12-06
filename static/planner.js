@@ -243,8 +243,7 @@
     days.forEach(function (d) { total += (d.attractions || []).filter(function (a) { return !a.skipped; }).length; });
     $("days-meta").textContent = days.length + " 天 · " + total + " 点";
 
-    var legCards = transportCards(days);
-    body.innerHTML = legCards.top + modeBar({}, "trip") + days.map(function (day, di) {
+    body.innerHTML = modeBar({}, "trip") + days.map(function (day, di) {
       var rows = dayRows(day);
       var multi = S.multi.on && S.multi.side === "days";
       var seenSpot = false;
@@ -300,6 +299,7 @@
                 '<b>' + escapeHtml(it.transit_mode || segMode) + "</b>" +
                 '<span class="leg-min">' + (it.transit_min || 0) + " 分钟</span>" +
                 (it.transit_km ? '<em>' + it.transit_km + " km</em>" : "") +
+                (it.transit_estimated ? '<i class="leg-est" title="按平均速度估算，不是实时路线">估</i>' : "") +
                 (segOwn ? '<i class="leg-dot" aria-hidden="true"></i>' : "") +
                 caretGlyph() +
               "</span></button>";
@@ -344,6 +344,7 @@
 
       var hotelTop = hlegHtml(day, "in");
       var hotelBot = hlegHtml(day, "out");
+      var bk = dayBookingHtml(day, di, days.length);
 
       var collapsed = S.collapsedDays[day.index] ? " collapsed" : "";
       var last = di === days.length - 1;
@@ -364,12 +365,13 @@
         '<button class="day-more" data-daymenu="' + day.index + '" aria-label="这天更多">⋯</button>' +
         "</header>" +
         dayPills(day, di, days.length) +
-        '<div class="day-body"><div class="items" data-drop="' + day.index + '">' +
+        '<div class="day-body">' + bk.top +
+        '<div class="items" data-drop="' + day.index + '">' +
         hotelTop + inner + hotelBot +
         '<button class="add-inline" data-add="' + day.index + '">＋ 添加地点</button>' +
-        '<button class="add-inline" data-noteadd="' + day.index + '">＋ 加一句备注</button></div></div>' +
-        (last ? '<button class="day-add" data-addday="' + day.index + '">＋ 加一天</button>'
-              + legCards.bottom : "") +
+        '<button class="add-inline" data-noteadd="' + day.index + '">＋ 加一句备注</button></div>' +
+        bk.bottom + "</div>" +
+        (last ? '<button class="day-add" data-addday="' + day.index + '">＋ 加一天</button>' : "") +
         "</section>";
     }).join("");
 
@@ -380,37 +382,96 @@
 
   /* 大交通卡片：TREK 那种「XX 至 XX + 时刻 + 车次」的整块
      去程放最上面、返程放最后一天下面；没填就只在首/尾给一个「＋ 加去程」的窄卡 */
-  function transportCards(days) {
-    var t = travelOf();
+  /* ---------------- 大交通：booking（可拖天 / 带状态 / 可多段） ----------------
+     以前只有 travel.in / travel.out 两份表单值，所以卡片是死的。现在每段是
+     一个 booking：状态（未订 / 已确认）、旅客、附件、中转段，还能拖到别的天。 */
+  var BK_MODES = ["飞机", "高铁", "动车", "火车", "汽车", "大巴", "轮渡", "其他"];
+  var BK_STATUS = { todo: "未订", confirmed: "已确认", cancelled: "已取消" };
 
-    function card(key, emptyText) {
-      var l = legOf(key);
-      var filled = !!(l.code || l.arrive || l.depart);
-      var isIn = key === "in";
-      var icon = isIn ? (legGlyph(l.mode === "飞机" ? "飞机" : "高铁")) : legGlyph(l.mode || "高铁");
-      if (!filled) {
-        return '<button class="trip-leg empty" data-edit="' + key + '">' +
-          '<span class="tl-ic">' + icon + "</span>" +
-          '<span class="tl-main"><b>' + emptyText + "</b>" +
-          '<small>点这里填航班 / 车次，卡片会显示在这里</small></span>' +
-          '<span class="tl-go">＋</span></button>';
-      }
-      var from = isIn ? (l.from || "出发地") : (l.from || S.plan.destination);
-      var to = isIn ? (l.to || S.plan.destination) : (l.to || "出发地");
-      var span = (l.depart || "") + (l.arrive ? " – " + l.arrive : "");
-      var meta = [l.mode, l.code, l.seat].filter(Boolean).join(" · ");
-      return '<button class="trip-leg' + (isIn ? " in" : " out") + '" data-edit="' + key + '">' +
-        '<span class="tl-ic">' + icon + "</span>" +
-        '<span class="tl-main"><b>' + escapeHtml(from + " 至 " + to) + "</b>" +
-        (span ? '<span class="dp-pill time tl-time">' + clockGlyph() + escapeHtml(span) + "</span>" : "") +
-        (meta ? '<small class="tl-meta">' + escapeHtml(meta) + "</small>" : "") +
-        "</span>" +
-        '<span class="tl-go" title="编辑这趟大交通">' + routeGlyph() + "</span>" +
-        "</button>";
+  function bookingType(mode) {
+    if (/飞机|航班/.test(mode || "")) { return "flight"; }
+    if (/汽车|大巴/.test(mode || "")) { return "bus"; }
+    if (/轮渡|船/.test(mode || "")) { return "ferry"; }
+    return "train";
+  }
+
+  /* 老行程还没被重算过时，从 travel.in/out 现拼一份；保存时会落成 booking */
+  function bookingsOf() {
+    if (!S.plan) { return []; }
+    if (!Array.isArray(S.plan.bookings)) {
+      var days = S.plan.days || [];
+      var first = days.length ? days[0].index : 1;
+      var last = days.length ? days[days.length - 1].index : 1;
+      var out = [];
+      ["in", "out"].forEach(function (kind) {
+        var l = legOf(kind);
+        if (!l || !(l.code || l.depart || l.arrive)) { return; }
+        out.push({
+          id: kind, kind: kind, type: bookingType(l.mode), status: "todo",
+          day: kind === "in" ? first : last,
+          mode: l.mode || "高铁", code: l.code || "", seat: l.seat || "",
+          from: l.from || "", to: l.to || "",
+          depart_date: l.depart_date || "", depart: l.depart || "",
+          arrive_date: l.arrive_date || "", arrive: l.arrive || "",
+          price: l.price || 0, confirm: l.confirm || "", url: l.url || "",
+          note: l.note || "", travelers: [], files: [], segments: []
+        });
+      });
+      S.plan.bookings = out;
     }
+    return S.plan.bookings;
+  }
+
+  function bookingOf(id) {
+    return bookingsOf().filter(function (b) { return b.id === id; })[0] || null;
+  }
+
+  function bookingCard(b) {
+    var isIn = b.kind === "in";
+    var icon = legGlyph(b.mode === "飞机" ? "飞机" : (b.mode || "高铁"));
+    var from = b.from || (isIn ? "出发地" : (S.plan.destination || "这里"));
+    var to = b.to || (isIn ? (S.plan.destination || "目的地") : "出发地");
+    var span = (b.depart || "") + (b.arrive ? " – " + b.arrive : "");
+    var meta = [b.mode, b.code, b.seat].filter(Boolean).join(" · ");
+    var segs = (b.segments || []).map(function (sg) {
+      return '<span class="tl-seg">' + escapeHtml(sg.from || "?") + " " +
+        escapeHtml(sg.depart || "—") + " → " + escapeHtml(sg.to || "?") + " " +
+        escapeHtml(sg.arrive || "—") + (sg.code ? " · " + escapeHtml(sg.code) : "") + "</span>";
+    }).join("");
+    var status = b.status || "todo";
+    return '<div class="trip-leg ' + (isIn ? "in" : "out") + " s-" + status +
+      '" data-bk="' + escapeHtml(b.id) + '" tabindex="0" role="button"' +
+      ' title="点开编辑；拖动可放到别的天">' +
+      '<span class="tl-ic">' + icon + "</span>" +
+      '<span class="tl-main"><b>' + escapeHtml(from + " 至 " + to) + "</b>" +
+      (span ? '<span class="dp-pill time tl-time">' + clockGlyph() + escapeHtml(span) + "</span>" : "") +
+      (meta ? '<small class="tl-meta">' + escapeHtml(meta) + "</small>" : "") +
+      segs + "</span>" +
+      '<span class="tl-status ' + status + '">' + (BK_STATUS[status] || "未订") + "</span>" +
+      '<button class="tl-map" data-mapbk="' + escapeHtml(b.id) +
+      '" title="在地图上看这条线路" aria-label="地图定位">' + routeGlyph() + "</button></div>";
+  }
+
+  function emptyBookingCard(kind) {
+    return '<button class="trip-leg empty" data-newbk="' + kind + '">' +
+      '<span class="tl-ic">' + legGlyph("高铁") + "</span>" +
+      '<span class="tl-main"><b>' + (kind === "in" ? "加去程" : "加返程") + "</b>" +
+      '<small>点这里填航班 / 车次</small></span><span class="tl-go">＋</span></button>';
+  }
+
+  /* 一天里的大交通卡：去程坐在自己那天最上面，其余段坐在最下面 */
+  function dayBookingHtml(day, di, total) {
+    var list = bookingsOf();
+    var inHere = list.filter(function (b) { return b.kind === "in" && b.day === day.index; });
+    var outHere = list.filter(function (b) { return b.kind !== "in" && b.day === day.index; });
+    var hasIn = list.some(function (b) { return b.kind === "in"; });
+    var hasOut = list.some(function (b) { return b.kind === "out"; });
+    var top = inHere.map(bookingCard).join("") + (di === 0 && !hasIn ? emptyBookingCard("in") : "");
+    var bottom = outHere.map(bookingCard).join("") +
+      (di === total - 1 && !hasOut ? emptyBookingCard("out") : "");
     return {
-      top: card("in", "加去程"),
-      bottom: card("out", "加返程")
+      top: top ? '<div class="day-bk in">' + top + "</div>" : "",
+      bottom: bottom ? '<div class="day-bk out">' + bottom + "</div>" : ""
     };
   }
 
@@ -1771,92 +1832,198 @@
   var LEG_MODES = ["飞机", "高铁", "动车", "火车", "汽车", "大巴", "轮渡", "其他"];
   var LOCAL_MODES = ["步行", "公交", "地铁", "打车", "自驾"];
 
-  function openTravelSheet(startTab) {
-    var tab = startTab === "out" ? "out" : "in";
+  /* 新建一段（先落一个空 booking，再打开表单） */
+  function newBooking(kind) {
+    var days = (S.plan && S.plan.days) || [];
+    var day = kind === "in" ? (days[0] || {}).index : (days[days.length - 1] || {}).index;
+    var b = {
+      id: "bk" + Date.now(), kind: kind, type: "train", status: "todo", day: day || 1,
+      mode: "高铁", code: "", seat: "",
+      from: kind === "out" ? (S.plan.destination || "") : "",
+      to: kind === "in" ? (S.plan.destination || "") : "",
+      depart_date: "", depart: "", arrive_date: "", arrive: "",
+      price: 0, confirm: "", url: "", note: "", travelers: [], files: [], segments: []
+    };
+    edit(function () { bookingsOf().push(b); }, true);
+    openBookingSheet(b.id);
+  }
 
-    function legPane(key) {
-      var l = legOf(key);
-      var isIn = key === "in";
-      return '<div class="bk-grid">' +
-        '<label class="bk-field wide"><span>方式</span><div class="bk-pills" data-legmode="' + key + '">' +
-          LEG_MODES.map(function (m) {
-            return '<button type="button" data-mode="' + m + '"' +
-              (m === (l.mode || "高铁") ? ' class="on"' : "") + ">" + m + "</button>";
-          }).join("") + "</div></label>" +
-        field(isIn ? "航班 / 车次" : "航班 / 车次", "bk-" + key + "-code", l.code, { ph: isIn ? "G1609" : "G1610" }) +
-        field("座位", "bk-" + key + "-seat", l.seat, { ph: "08车12A" }) +
-        field(isIn ? "出发地" : "从", "bk-" + key + "-from", l.from, { ph: isIn ? "广州南" : "泉州" }) +
-        field(isIn ? "到达地" : "到", "bk-" + key + "-to", l.to, { ph: isIn ? "泉州" : "广州南" }) +
-        field("出发日期", "bk-" + key + "-ddate", l.depart_date || (isIn ? (S.plan.start_date || "") : ""), { type: "date" }) +
-        field("出发时间", "bk-" + key + "-dtime", l.depart, { type: "time" }) +
-        field("到达日期", "bk-" + key + "-adate", l.arrive_date || (isIn ? (S.plan.start_date || "") : ""), { type: "date" }) +
-        field("到达时间", "bk-" + key + "-atime", l.arrive, { type: "time" }) +
-        field("票价（元）", "bk-" + key + "-price", l.price, { type: "number", ph: "298" }) +
-        field("确认号", "bk-" + key + "-confirm", l.confirm, { ph: "订单号" }) +
-        field("链接", "bk-" + key + "-url", l.url, { ph: "https://", wide: true }) +
-        areaField("备注", "bk-" + key + "-note", l.note, isIn ? "几号站台、是否中转" : "提前多久到站") +
-        "</div>";
-    }
-
-    var mask = sheet("交通", '<div class="bk">' +
-      '<div class="bk-tabs">' +
-        '<button data-tab="in"' + (tab === "in" ? ' class="on"' : "") + ">去程</button>" +
-        '<button data-tab="out"' + (tab === "out" ? ' class="on"' : "") + ">返程</button>" +
-      "</div>" +
-      '<div class="bk-pane" id="bk-pane"></div>' +
-      '<div class="bk-foot"><button class="primary" id="bk-trav-save">保存</button></div>' +
-      "</div>");
-
-    var pane = mask.querySelector("#bk-pane");
-    var mode = { in: legOf("in").mode || "高铁", out: legOf("out").mode || "高铁" };
-
-    function paint() {
-      pane.innerHTML = legPane(tab);
-      pane.querySelectorAll(".bk-pills button").forEach(function (b) {
-        b.addEventListener("click", function () {
-          var key = b.closest("[data-legmode]").dataset.legmode;
-          mode[key] = b.dataset.mode;
-          b.parentNode.querySelectorAll("button").forEach(function (x) {
-            x.classList.toggle("on", x === b);
-          });
-        });
-      });
-    }
-    paint();
-
-    mask.querySelectorAll(".bk-tabs button").forEach(function (b) {
-      b.addEventListener("click", function () {
-        tab = b.dataset.tab;
-        mask.querySelectorAll(".bk-tabs button").forEach(function (x) { x.classList.toggle("on", x === b); });
-        paint();
-      });
+  function openBookingSheet(id) {
+    var b = bookingOf(id);
+    if (!b) { return; }
+    var isIn = b.kind === "in";
+    var segs = (b.segments || []).map(function (x) {
+      return { from: x.from || "", to: x.to || "", code: x.code || "",
+               depart: x.depart || "", arrive: x.arrive || "", seat: x.seat || "" };
     });
 
-    mask.querySelector("#bk-trav-save").addEventListener("click", function () {
-      var k = tab;
-      var f = readForm(mask, ["bk-" + k + "-code", "bk-" + k + "-seat", "bk-" + k + "-from",
-        "bk-" + k + "-to", "bk-" + k + "-ddate", "bk-" + k + "-dtime", "bk-" + k + "-adate",
-        "bk-" + k + "-atime", "bk-" + k + "-price", "bk-" + k + "-confirm",
-        "bk-" + k + "-url", "bk-" + k + "-note"]);
-      var dep = f["bk-" + k + "-dtime"], arr = f["bk-" + k + "-atime"];
-      var ddate = f["bk-" + k + "-ddate"], adate = f["bk-" + k + "-adate"];
-      if (dep && arr && (adate && ddate ? (adate + " " + arr) : arr) <= (adate && ddate ? (ddate + " " + dep) : dep)) {
-        toast(k === "in" ? "到达时间要晚于出发时间" : "返程到达时间要晚于出发时间");
+    var mask = sheet("交通 · " + (isIn ? "去程" : b.kind === "out" ? "返程" : "行程段"),
+      '<div class="bk"><div class="bk-grid">' +
+      '<label class="bk-field wide"><span>状态</span><div class="bk-pills" data-bkfield="status">' +
+        ["todo", "confirmed", "cancelled"].map(function (k) {
+          return '<button type="button" data-v="' + k + '"' +
+            (k === (b.status || "todo") ? ' class="on"' : "") + ">" + BK_STATUS[k] + "</button>";
+        }).join("") + "</div></label>" +
+      '<label class="bk-field wide"><span>方式</span><div class="bk-pills" data-bkfield="mode">' +
+        BK_MODES.map(function (m) {
+          return '<button type="button" data-v="' + m + '"' +
+            (m === (b.mode || "高铁") ? ' class="on"' : "") + ">" + m + "</button>";
+        }).join("") + "</div></label>" +
+      field("航班 / 车次", "bk-code", b.code, { ph: "G1609" }) +
+      field("座位", "bk-seat", b.seat, { ph: "08车12A" }) +
+      field("出发地", "bk-from", b.from, { ph: "广州南" }) +
+      field("到达地", "bk-to", b.to, { ph: "泉州" }) +
+      field("出发日期", "bk-ddate", b.depart_date || (isIn ? (S.plan.start_date || "") : ""), { type: "date" }) +
+      field("出发时间", "bk-dtime", b.depart, { type: "time" }) +
+      field("到达日期", "bk-adate", b.arrive_date || "", { type: "date" }) +
+      field("到达时间", "bk-atime", b.arrive, { type: "time" }) +
+      field("票价（元）", "bk-price", b.price, { type: "number", ph: "298" }) +
+      field("确认号", "bk-confirm", b.confirm, { ph: "订单号" }) +
+      field("链接", "bk-url", b.url, { ph: "https://", wide: true }) +
+      field("旅客", "bk-travelers", (b.travelers || []).join("、"), { ph: "用顿号或逗号分开", wide: true }) +
+      '<label class="bk-field wide"><span>中转段（一张票多段时填，卡片会逐段显示）</span>' +
+        '<div class="bk-segs" id="bk-segs"></div>' +
+        '<button type="button" class="bk-addseg" id="bk-addseg">＋ 加一段中转</button></label>' +
+      areaField("附件（每行：名称|链接）", "bk-files",
+        (b.files || []).map(function (f) { return (f.name || "") + "|" + (f.url || ""); }).join("\n"),
+        "行程单|https://…") +
+      areaField("备注", "bk-note", b.note, "几号站台、是否中转") +
+      "</div>" +
+      '<div class="bk-foot"><button class="ghost danger" id="bk-del">删除这趟</button>' +
+      '<button class="primary" id="bk-save">保存</button></div></div>');
+
+    var state = { status: b.status || "todo", mode: b.mode || "高铁" };
+    var segBox = mask.querySelector("#bk-segs");
+
+    function paintSegs() {
+      segBox.innerHTML = segs.length ? segs.map(function (sg, i) {
+        return '<div class="seg-row" data-i="' + i + '">' +
+          '<input data-f="from" placeholder="从" value="' + escapeHtml(sg.from) + '">' +
+          '<input data-f="to" placeholder="到" value="' + escapeHtml(sg.to) + '">' +
+          '<input data-f="code" placeholder="车次" value="' + escapeHtml(sg.code) + '">' +
+          '<input data-f="depart" type="time" value="' + escapeHtml(sg.depart) + '">' +
+          '<input data-f="arrive" type="time" value="' + escapeHtml(sg.arrive) + '">' +
+          '<input data-f="seat" placeholder="座位" value="' + escapeHtml(sg.seat) + '">' +
+          '<button type="button" class="seg-del" data-del="' + i + '" aria-label="删掉这段">✕</button>' +
+          "</div>";
+      }).join("") : '<div class="list-hint" style="padding:4px 0">还没有中转段。</div>';
+    }
+    paintSegs();
+
+    function collectSegs() {
+      return Array.prototype.map.call(segBox.querySelectorAll(".seg-row"), function (row) {
+        var out = {};
+        row.querySelectorAll("input").forEach(function (inp) { out[inp.dataset.f] = (inp.value || "").trim(); });
+        return out;
+      }).filter(function (x) { return x.from || x.to || x.code; });
+    }
+
+    mask.addEventListener("click", function (e) {
+      var pill = e.target.closest(".bk-pills button");
+      if (pill) {
+        var box = pill.closest("[data-bkfield]");
+        state[box.dataset.bkfield] = pill.dataset.v;
+        box.querySelectorAll("button").forEach(function (x) { x.classList.toggle("on", x === pill); });
         return;
       }
+      var del = e.target.closest(".seg-del");
+      if (del) { segs.splice(+del.dataset.del, 1); paintSegs(); return; }
+      if (e.target.closest("#bk-addseg")) {
+        segs.push({ from: "", to: "", code: "", depart: "", arrive: "", seat: "" });
+        paintSegs();
+      }
+    });
+
+    var delBtn = mask.querySelector("#bk-del");
+    delBtn.addEventListener("click", function () {
+      if (!delBtn._armed) {
+        delBtn._armed = true;
+        delBtn.textContent = "再点一次删除";
+        setTimeout(function () { delBtn._armed = false; delBtn.textContent = "删除这趟"; }, 4000);
+        return;
+      }
+      mask.remove();
       edit(function () {
-        var t = Object.assign({}, travelOf());
-        t[k] = {
-          mode: mode[k], code: f["bk-" + k + "-code"], seat: f["bk-" + k + "-seat"],
-          from: f["bk-" + k + "-from"], to: f["bk-" + k + "-to"],
-          depart_date: ddate, depart: dep, arrive_date: adate, arrive: arr,
-          price: Math.max(0, Math.round(Number(f["bk-" + k + "-price"]) || 0)),
-          confirm: f["bk-" + k + "-confirm"], url: f["bk-" + k + "-url"], note: f["bk-" + k + "-note"]
-        };
-        S.plan.travel = t;
+        var list = bookingsOf();
+        var at = list.findIndex(function (x) { return x.id === id; });
+        if (at >= 0) { list.splice(at, 1); }
+      }, true);
+      toast("这趟交通已删除");
+    });
+
+    mask.querySelector("#bk-save").addEventListener("click", function () {
+      var f = readForm(mask, ["bk-code", "bk-seat", "bk-from", "bk-to", "bk-ddate", "bk-dtime",
+        "bk-adate", "bk-atime", "bk-price", "bk-confirm", "bk-url", "bk-travelers"]);
+      var dep = f["bk-dtime"], arr = f["bk-atime"], dd = f["bk-ddate"], ad = f["bk-adate"];
+      if (dep && arr && (ad && dd ? (ad + " " + arr) : arr) <= (ad && dd ? (dd + " " + dep) : dep)) {
+        toast("到达时间要晚于出发时间");
+        return;
+      }
+      var noteEl = mask.querySelector("#bk-note");
+      var fileEl = mask.querySelector("#bk-files");
+      var files = (fileEl ? fileEl.value : "").split("\n").map(function (line) {
+        var t = line.split("|");
+        return { name: (t[0] || "").trim(), url: (t[1] || "").trim() };
+      }).filter(function (x) { return x.name || x.url; });
+      var travelers = (f["bk-travelers"] || "").split(/[、,，\s]+/).filter(Boolean);
+      var segsOut = collectSegs();
+
+      edit(function () {
+        var cur = bookingOf(id);
+        if (!cur) { return; }
+        cur.status = state.status;
+        cur.mode = state.mode;
+        cur.type = bookingType(state.mode);
+        cur.code = f["bk-code"]; cur.seat = f["bk-seat"];
+        cur.from = f["bk-from"]; cur.to = f["bk-to"];
+        cur.depart_date = dd; cur.depart = dep;
+        cur.arrive_date = ad; cur.arrive = arr;
+        cur.price = Math.max(0, Math.round(Number(f["bk-price"]) || 0));
+        cur.confirm = f["bk-confirm"]; cur.url = f["bk-url"];
+        cur.note = noteEl ? noteEl.value.trim() : "";
+        cur.travelers = travelers;
+        cur.files = files;
+        cur.segments = segsOut;
       });
       mask.remove();
-      toast(k === "in" ? "去程已更新，第一天从到站时间起排" : "返程已更新，最后一天按发车时间收队");
+      toast(state.status === "confirmed" ? "已记为「已确认」" : "这趟交通已更新");
+    });
+  }
+
+  /* 把这一段拖到别的天：卡片跟着走，重算的约束也跟着走 */
+  function moveBooking(id, dayIdx) {
+    var b = bookingOf(id);
+    if (!b || b.day === dayIdx) { return; }
+    edit(function () {
+      var cur = bookingOf(id);
+      if (cur) { cur.day = dayIdx; }
+    }, true);
+    toast("这段交通已放到 D" + dayIdx);
+  }
+
+  /* 在地图上只看这一段：车站到当天首站（返程反过来） */
+  function focusBooking(id) {
+    var b = bookingOf(id);
+    if (!b || !S.map) { return; }
+    var days = S.plan.days || [];
+    var day = days.filter(function (d) { return d.index === b.day; })[0] || days[0];
+    var stops = ((day || {}).attractions || []).filter(function (a) {
+      return !a.skipped && a.lng != null && a.lat != null;
+    });
+    if (!stops.length) { toast("这天还没有带坐标的点位"); return; }
+    var city = b.kind === "in" ? (b.to || S.plan.destination) : (b.from || S.plan.destination);
+    var tail = /飞机|航班/.test(b.mode || "") ? "机场" : "站";
+    var station = (city || "") + tail;
+    geocodeName(station, S.plan.destination, function (pt) {
+      if (!pt) { toast("没定位到「" + station + "」，可以在地图上手动找"); return; }
+      if (!S.bkLayer) { S.bkLayer = L.layerGroup().addTo(S.map); }
+      S.bkLayer.clearLayers();
+      var stop = b.kind === "in" ? stops[0] : stops[stops.length - 1];
+      var other = spotLatLng(stop);
+      L.polyline([pt, other], { color: "#2e6e8e", weight: 3, opacity: .85, dashArray: "1 8" })
+        .addTo(S.bkLayer);
+      S.map.fitBounds(L.latLngBounds([pt, other]), { padding: [60, 60] });
+      toast(station + " ⇢ " + (stop.name || "") + "（地图上那条虚线）");
     });
   }
 
@@ -2136,6 +2303,8 @@
       if (S.multi.on) { return; }
       var head = e.target.closest(".day-h");
       if (head) { grab(e, "day", { from: +head.dataset.dayhead }, head.closest(".day")); return; }
+      var bk = e.target.closest("[data-bk]");
+      if (bk) { grab(e, "booking", { id: bk.dataset.bk }, bk); return; }
       var row = e.target.closest("[data-seq]");
       if (row) { grab(e, "row", { d: +row.dataset.day, seq: +row.dataset.seq }, row); }
     });
@@ -2148,7 +2317,7 @@
 
     function clearMarks() {
       document.body.classList.remove("dragging-now");
-      $$(".spot, .day").forEach(function (el) { el.classList.remove("dragging", "drop-line"); });
+      $$(".spot, .day, .trip-leg").forEach(function (el) { el.classList.remove("dragging", "drop-line"); });
       $$(".items").forEach(function (l) { l.classList.remove("over"); });
     }
 
@@ -2193,6 +2362,12 @@
       setTimeout(function () { S.justDragged = false; }, 90);
       var under = document.elementFromPoint(e.clientX, e.clientY);
       if (!under) { return; }
+
+      if (p.kind === "booking") {
+        var tc = under.closest(".day");
+        if (tc) { moveBooking(p.payload.id, +tc.dataset.day); }
+        return;
+      }
 
       if (p.kind === "day") {
         var t = under.closest(".day");
@@ -3480,11 +3655,21 @@
         return;
       }
 
+      var mapBk = e.target.closest("[data-mapbk]");
+      if (mapBk) { focusBooking(mapBk.dataset.mapbk); return; }
+
+      var bkCard = e.target.closest("[data-bk]");
+      if (bkCard) { openBookingSheet(bkCard.dataset.bk); return; }
+
+      var newBk = e.target.closest("[data-newbk]");
+      if (newBk) { newBooking(newBk.dataset.newbk); return; }
+
       var editBtn = e.target.closest("[data-edit]");
       if (editBtn) {
         var which = editBtn.dataset.edit;
         if (which === "stay") { openStaySheet(); }
-        else { openTravelSheet(which); }
+        else if (bookingOf(which)) { openBookingSheet(which); }
+        else { newBooking(which === "out" ? "out" : "in"); }
         return;
       }
 

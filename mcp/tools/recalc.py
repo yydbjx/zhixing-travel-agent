@@ -10,7 +10,7 @@
 """
 import copy
 
-from . import schedule
+from . import bookings, route, schedule
 from .itinerary import DAY_START, MEAL_GAP, TRANSPORT_PER_DAY
 
 # 早到一会儿在门口等是正常的，等超过一小时就该换点——和排程时同一条线
@@ -18,6 +18,8 @@ MAX_WAIT = 60
 ARRIVE_BUFFER = 30      # 下车到能开始玩，行李、出站、到酒店，按半小时算
 DEPART_BUFFER = 60      # 返程发车前 1 小时必须收队
 LATE_LINE = 22 * 60
+# 短于这个距离不查真实路线：几百米的路，路网绕行和直线差不了多少，不值一次请求
+REAL_MIN_KM = 0.35
 
 
 def _snapshot(plan):
@@ -55,11 +57,6 @@ def _hm_min(value):
         return None
     got = schedule.parse_hm(text, -1)
     return got if 0 <= got < 24 * 60 else None
-
-
-def _leg_min(plan, key):
-    leg = ((plan or {}).get("travel") or {}).get(key) or {}
-    return _hm_min(leg.get("arrive") if key == "in" else leg.get("depart"))
 
 
 def _slot_of(arrive):
@@ -248,8 +245,9 @@ def recompute(plan, home=None, transport=None):
     为空表示继承）→ 单段覆盖（spot.transit_manual，为空表示继承当天）。
     transport 参数改的是**整趟默认**，已经单独指定过的天不会被顺手改掉。
     """
-    new = copy.deepcopy(plan or {})
+    new = bookings.ensure(copy.deepcopy(plan or {}))
     days = new.get("days") or []
+    route.reset_budget()
 
     hotel = new.get("hotel") or {}
     if home is None and hotel.get("lng") is not None:
@@ -266,11 +264,35 @@ def recompute(plan, home=None, transport=None):
 
     skipped = []
 
-    # 用户填了大交通就按它约束首尾两天：第一天从到站后起排，最后一天要赶得上返程
-    first_idx = days[0].get("index") if days else None
-    last_idx = days[-1].get("index") if days else None
-    arrive_in = _leg_min(new, "in")
-    depart_out = _leg_min(new, "out")
+    # 用户填了大交通就按它约束所在那天：那次从到站后起排，那天要赶得上返程。
+    # 约束跟着 booking 坐在哪天走——把它拖到 D2，第一天就不再被它卡住。
+    valid_days = {d.get("index") for d in days}
+    cin = bookings.constraint(new, "in")
+    cout = bookings.constraint(new, "out")
+    first_idx = (cin.get("day") if cin and cin.get("day") in valid_days else None) \
+        or (days[0].get("index") if days else None)
+    last_idx = (cout.get("day") if cout and cout.get("day") in valid_days else None) \
+        or (days[-1].get("index") if days else None)
+    arrive_in = cin.get("min") if cin else None
+    depart_out = cout.get("min") if cout else None
+
+    def leg_time(mode_name, straight_km, a_pt, b_pt, locked):
+        """一段通勤：(真实公里, 分钟, 方式标签, 来源)。
+
+        步行 / 自驾 / 打车先试真实路网；公交、地铁没有路段数据，仍按估算，
+        调用方会把「估算」标在界面上，别让人以为这是导航给的。
+        """
+        real = None
+        if straight_km and straight_km >= REAL_MIN_KM and a_pt and b_pt:
+            real = route.leg_km(a_pt, b_pt)
+        if real:
+            km = real[0]
+            if mode_name in ("自驾", "打车"):
+                return km, real[1] + (6 if mode_name == "自驾" else 5), mode_name, "route"
+            tmin, tmode = schedule.transit(mode_name, km, manual=locked)
+            return km, tmin, tmode, "route"
+        tmin, tmode = schedule.transit(mode_name, straight_km, manual=locked)
+        return straight_km, tmin, tmode, "estimate"
 
     for day in days:
         idx = day.get("index")
@@ -317,7 +339,7 @@ def recompute(plan, home=None, transport=None):
                 seg, locked = hmode, True
             else:
                 seg, locked = mode, False
-            tmin, tmode = schedule.transit(seg, km, manual=locked)
+            km, tmin, tmode, src = leg_time(seg, km, prev, pt, locked)
             arrive = cursor + tmin
             stay = int(a.get("visit_duration") or schedule.stay_minutes(a))
             windows = schedule.parse_open(a.get("open_time"))
@@ -344,6 +366,9 @@ def recompute(plan, home=None, transport=None):
             a["transit_km"] = km
             a["transit_min"] = tmin
             a["transit_mode"] = tmode
+            a["transit_source"] = src
+            # 公交/地铁永远没有实时路段，如实标成估算
+            a["transit_estimated"] = src != "route" or tmode in ("公交", "地铁")
             a["wait_min"] = wait
             a["visit_duration"] = stay
             if not a.get("open_time"):
@@ -380,10 +405,12 @@ def recompute(plan, home=None, transport=None):
         far = [a for a in kept if a.get("lng") is not None]
         if home_pt and far:
             base, locked = (hmode, True) if hmode else (mode, False)
-            k1 = schedule.distance_km(home_pt, (far[0]["lng"], far[0]["lat"])) or 0
-            k2 = schedule.distance_km((far[-1]["lng"], far[-1]["lat"]), home_pt) or 0
-            m1, t1 = schedule.transit(base, k1, manual=locked)
-            m2, _t2 = schedule.transit(base, k2, manual=locked)
+            p1 = (far[0]["lng"], far[0]["lat"])
+            p2 = (far[-1]["lng"], far[-1]["lat"])
+            s1 = schedule.distance_km(home_pt, p1) or 0
+            s2 = schedule.distance_km(p2, home_pt) or 0
+            k1, m1, t1, _src1 = leg_time(base, s1, home_pt, p1, locked)
+            k2, m2, _t2, _src2 = leg_time(base, s2, p2, home_pt, locked)
             day["hotel_leg"] = {
                 "name": hotel.get("name") or "住宿",
                 "mode": t1, "manual": bool(hmode),
