@@ -243,7 +243,8 @@
     days.forEach(function (d) { total += (d.attractions || []).filter(function (a) { return !a.skipped; }).length; });
     $("days-meta").textContent = days.length + " 天 · " + total + " 点";
 
-    body.innerHTML = days.map(function (day, di) {
+    var legCards = transportCards(days);
+    body.innerHTML = legCards.top + days.map(function (day, di) {
       var rows = dayRows(day);
       var multi = S.multi.on && S.multi.side === "days";
       var seenSpot = false;
@@ -288,11 +289,13 @@
         var leg = "";
         if (!isMeal && !isNote) {
           if (seenSpot && (it.transit_min || it.transit_km)) {
-            leg = '<button class="leg" data-leg="' + day.index + ":" + seq + '" title="改这一段的出行方式">' +
+            leg = '<button class="leg" data-leg="' + day.index + ":" + seq +
+              '" title="改这一段的出行方式（步行 / 公交 / 地铁 / 打车 / 自驾）">' +
               legGlyph(it.transit_mode) +
               escapeHtml((it.transit_mode || "") + " " + (it.transit_min || 0) + " 分钟") +
               (it.transit_km ? '<em>' + it.transit_km + " km</em>" : "") +
-              (it.transit_manual ? '<i class="leg-pin">已指定</i>' : "") + "</button>";
+              (it.transit_manual ? '<i class="leg-pin">已指定</i>' : '<i class="leg-edit">改</i>') +
+              "</button>";
           }
           seenSpot = true;
         }
@@ -354,7 +357,8 @@
         '<div class="day-body"><div class="items" data-drop="' + day.index + '">' + inner +
         '<button class="add-inline" data-add="' + day.index + '">＋ 添加地点</button>' +
         '<button class="add-inline" data-noteadd="' + day.index + '">＋ 加一句备注</button></div></div>' +
-        (last ? '<button class="day-add" data-addday="' + day.index + '">＋ 加一天</button>' : "") +
+        (last ? '<button class="day-add" data-addday="' + day.index + '">＋ 加一天</button>'
+              + legCards.bottom : "") +
         "</section>";
     }).join("");
 
@@ -363,7 +367,43 @@
     paintSelection();
   }
 
-  /* 每天第二行的小药丸：住宿、去程、返程、市内交通
+  /* 大交通卡片：TREK 那种「XX 至 XX + 时刻 + 车次」的整块
+     去程放最上面、返程放最后一天下面；没填就只在首/尾给一个「＋ 加去程」的窄卡 */
+  function transportCards(days) {
+    var t = travelOf();
+
+    function card(key, emptyText) {
+      var l = legOf(key);
+      var filled = !!(l.code || l.arrive || l.depart);
+      var isIn = key === "in";
+      var icon = isIn ? (legGlyph(l.mode === "飞机" ? "飞机" : "高铁")) : legGlyph(l.mode || "高铁");
+      if (!filled) {
+        return '<button class="trip-leg empty" data-edit="' + key + '">' +
+          '<span class="tl-ic">' + icon + "</span>" +
+          '<span class="tl-main"><b>' + emptyText + "</b>" +
+          '<small>点这里填航班 / 车次，卡片会显示在这里</small></span>' +
+          '<span class="tl-go">＋</span></button>';
+      }
+      var from = isIn ? (l.from || "出发地") : (l.from || S.plan.destination);
+      var to = isIn ? (l.to || S.plan.destination) : (l.to || "出发地");
+      var span = (l.depart || "") + (l.arrive ? " – " + l.arrive : "");
+      var meta = [l.mode, l.code, l.seat].filter(Boolean).join(" · ");
+      return '<button class="trip-leg' + (isIn ? " in" : " out") + '" data-edit="' + key + '">' +
+        '<span class="tl-ic">' + icon + "</span>" +
+        '<span class="tl-main"><b>' + escapeHtml(from + " 至 " + to) + "</b>" +
+        (span ? '<span class="dp-pill time tl-time">' + clockGlyph() + escapeHtml(span) + "</span>" : "") +
+        (meta ? '<small class="tl-meta">' + escapeHtml(meta) + "</small>" : "") +
+        "</span>" +
+        '<span class="tl-go" title="编辑这趟大交通">' + routeGlyph() + "</span>" +
+        "</button>";
+    }
+    return {
+      top: card("in", "加去程"),
+      bottom: card("out", "加返程")
+    };
+  }
+
+  /* 每天第二行的小药丸：住宿、市内交通（去程/返程已经做成大交通卡片）
      空位上放一个「＋」，否则清空住宿之后就没有入口再加回来 */
   function dayPills(day, di, total) {
     var pills = [];
@@ -382,20 +422,10 @@
     }
 
     if (first) {
-      pills.push((t.in || {}).code
-        ? '<button class="dpill in" data-edit="in" title="编辑去程">' + trainGlyph() +
-          "<span>" + escapeHtml(t.in.code) + "</span><em>" + escapeHtml(t.in.arrive || "") + " 到</em></button>"
-        : '<button class="dpill add" data-edit="in">' + trainGlyph() + " 加去程</button>");
-      pills.push('<button class="dpill local" data-edit="local" title="市内交通">' +
+      pills.push('<button class="dpill local" data-edit="local" title="默认市内交通方式">' +
         legGlyph(localMode()) + "<span>市内 " + escapeHtml(localMode()) + "</span></button>");
     }
 
-    if (last) {
-      pills.push((t.out || {}).code
-        ? '<button class="dpill out" data-edit="out" title="编辑返程">' + trainGlyph() +
-          "<span>" + escapeHtml(t.out.code) + "</span><em>" + escapeHtml(t.out.depart || "") + " 发</em></button>"
-        : '<button class="dpill add" data-edit="out">' + trainGlyph() + " 加返程</button>");
-    }
 
     return pills.length ? '<div class="dh-pills">' + pills.join("") + "</div>" : "";
   }
@@ -434,6 +464,9 @@
   }
   function infoGlyph() {
     return svgIcon('<circle cx="12" cy="12" r="8.5"/><path d="M12 11v5.2M12 7.8h.01"/>', 12);
+  }
+  function routeGlyph() {
+    return svgIcon('<circle cx="6" cy="18" r="2.4"/><circle cx="18" cy="6" r="2.4"/><path d="M8.4 18H13a4 4 0 0 0 4-4V8.4"/>', 13);
   }
   function pencilGlyph() {
     return svgIcon('<path d="M4 20h4l10-10-4-4L4 16z"/><path d="M14.5 5.5l4 4"/>', 12);
@@ -630,8 +663,13 @@
       });
       km = Math.round(km * 10) / 10;
       total += km;
+      // 段落名学 TREK：不是「这天主题」，是这段路从哪儿走到哪儿
+      var stops = (d.attractions || []).filter(function (a) { return !a.skipped && a.name; });
+      var seg = stops.length > 1
+        ? stops[0].name + " 去 " + stops[stops.length - 1].name
+        : (stops.length === 1 ? stops[0].name : (d.theme || md(d.date)));
       rows.push({ color: DAY_COLORS[i % DAY_COLORS.length],
-                  label: "D" + d.index + " · " + (d.theme || md(d.date)),
+                  label: "D" + d.index + " · " + seg,
                   km: km, mode: d.transportation || "公交" });
     });
     return { rows: rows, total: Math.round(total * 10) / 10 };
@@ -1714,7 +1752,7 @@
 
   /* ---------------- 交通（去程 / 返程 / 市内） ---------------- */
   var LEG_MODES = ["飞机", "高铁", "动车", "火车", "汽车", "大巴", "轮渡", "其他"];
-  var LOCAL_MODES = ["步行", "公交", "自驾"];
+  var LOCAL_MODES = ["步行", "公交", "地铁", "打车", "自驾"];
 
   function openTravelSheet(startTab) {
     var tab = startTab === "local" ? "local" : (startTab === "out" ? "out" : "in");
@@ -2313,7 +2351,7 @@
     if (!day || !row || row.k !== "a") { return; }
     var dm = day.transportation || "公交";
     var items = [{ label: "跟随当天（" + dm + "）", act: "" }];
-    ["步行", "公交", "自驾"].forEach(function (m) {
+    ["步行", "公交", "地铁", "打车", "自驾"].forEach(function (m) {
       items.push({ label: m + (row.it.transit_manual === m ? " ✓" : ""), act: m });
     });
     menu(anchor, items, function (i) {
@@ -2912,22 +2950,23 @@
     var mask = sheet("设置", '<div class="set-form">' +
       '<label>模型 API Key<input id="set-model" type="password" placeholder="留空表示不修改" autocomplete="off"></label>' +
       '<label>高德 Web 服务 Key<input id="set-amap" type="password" placeholder="留空表示不修改" autocomplete="off"></label>' +
+      '<label>飞猪（FlyAI）API Key<input id="set-flyai" type="password" placeholder="留空表示不修改" autocomplete="off"></label>' +
       '<label>智能体模型名<input id="set-pi" placeholder="deepseek-v4.1-flash"></label>' +
       '<label>记忆抽取模型名<input id="set-llm" placeholder="deepseek-v4.1-flash"></label>' +
       '<div class="row"><button class="primary" id="set-save">保存</button>' +
       '<button class="ghost" id="do-logout">退出登录</button></div>' +
-      '<p class="list-hint" style="text-align:left;padding:0">Key 存在项目根 .env 里，不会进仓库。改模型后引擎会自动重建。</p>' +
       "</div>");
     api("/api/settings").then(function (r) {
       mask.querySelector("#set-model").placeholder = r.model_set ? "已配置 " + r.model_key + "（留空不改）" : "还没配置";
       mask.querySelector("#set-amap").placeholder = r.amap_set ? "已配置 " + r.amap_key + "（留空不改）" : "还没配置";
+      mask.querySelector("#set-flyai").placeholder = r.flyai_set ? "已配置 " + r.flyai_key + "（留空不改）" : "还没配置";
       mask.querySelector("#set-pi").value = r.pi_model || "";
       mask.querySelector("#set-llm").value = r.llm_model || "";
     }).catch(function () { /* 没登录态就留空 */ });
 
     mask.querySelector("#set-save").addEventListener("click", function () {
       var body = {};
-      [["#set-model", "model_key"], ["#set-amap", "amap_key"],
+      [["#set-model", "model_key"], ["#set-amap", "amap_key"], ["#set-flyai", "flyai_key"],
        ["#set-pi", "pi_model"], ["#set-llm", "llm_model"]].forEach(function (pair) {
         var v = mask.querySelector(pair[0]).value.trim();
         if (v) { body[pair[1]] = v; }
@@ -2950,7 +2989,8 @@
     loadTrips().then(function (list) {
       $("trip-list").innerHTML = list.length ? list.map(function (t) {
         return '<div class="trip-row' + (t.id === S.tripId ? " on" : "") + '" data-id="' + t.id + '">' +
-          '<button class="tr-open" data-id="' + t.id + '"><b>' + escapeHtml(t.title) + "</b><small>" +
+          '<button class="tr-open" data-id="' + t.id + '"><b>' +
+          (t.pinned ? '<i class="tr-pin" title="已置顶">▲</i>' : "") + escapeHtml(t.title) + "</b><small>" +
           escapeHtml(t.destination) + " · " + t.days_count + " 天 · " +
           escapeHtml(String(t.updated_at || "").slice(5, 16)) + "</small></button>" +
           '<button class="tr-more" data-tr="' + t.id + '" data-title="' +
@@ -2963,17 +3003,47 @@
 
   /* 历史行程的管理：重命名 / 删除（删除要二次确认，行程删了没法撤销） */
   function tripMenu(anchor, id, title) {
+    var rowEl = anchor.closest(".trip-row");
+    var pinned = !!(rowEl && rowEl.querySelector(".tr-pin"));
     var items = [
-      { label: "打开这份行程", act: "open" },
+      { label: pinned ? "取消置顶" : "置顶", act: "pin" },
       { label: "重命名", act: "rename" },
+      { label: "分享", act: "share" },
       { label: "删除", act: "del", danger: true }
     ];
     menu(anchor, items, function (i) {
       var it = items[i];
-      if (it.act === "open") { loadTrip(id); return; }
+      if (it.act === "pin") { pinTrip(id, pinned); return; }
       if (it.act === "rename") { renameTrip(id, title); return; }
+      if (it.act === "share") { shareTrip(id, title); return; }
       if (it.act === "del") { confirmDeleteTrip(id, title); }
     });
+  }
+
+  function pinTrip(id, nowPinned) {
+    api("/api/trips/" + id, { method: "PATCH", body: { pinned: nowPinned ? 0 : 1 } })
+      .then(function () {
+        toast(nowPinned ? "已取消置顶" : "已置顶");
+        openDrawer();
+      })
+      .catch(function (e) { toast("操作失败：" + e.message); });
+  }
+
+  function shareTrip(id, title) {
+    api("/api/trips/" + id + "/share", { method: "POST" }).then(function (r) {
+      var url = location.origin + (r.url || ("/share/" + r.token));
+      var mask = sheet("分享 · " + title,
+        '<div class="bk"><p class="bk-hint">拿到链接的人可以看这份行程（只读，不能改）。</p>' +
+        '<div class="share-row"><input id="share-url" readonly value="' + escapeHtml(url) + '">' +
+        '<button class="primary" id="share-copy" style="width:auto;padding:0 14px">复制</button></div></div>');
+      var input = mask.querySelector("#share-url");
+      input.select();
+      mask.querySelector("#share-copy").addEventListener("click", function () {
+        input.select();
+        try { document.execCommand("copy"); toast("链接已复制"); }
+        catch (e) { toast("复制失败，手动选中复制吧"); }
+      });
+    }).catch(function (e) { toast("分享失败：" + e.message); });
   }
 
   function renameTrip(id, title) {

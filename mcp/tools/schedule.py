@@ -15,6 +15,8 @@ import re
 TRANSIT = {
     "步行": {"speed": 4.8, "overhead": 0, "net": 1.25},
     "公交": {"speed": 15.0, "overhead": 8, "net": 1.35},
+    "地铁": {"speed": 20.0, "overhead": 12, "net": 1.30},   # 站内步行+等车比公交久，跑起来快
+    "打车": {"speed": 28.0, "overhead": 5, "net": 1.32},
     "自驾": {"speed": 25.0, "overhead": 6, "net": 1.30},
 }
 

@@ -264,6 +264,7 @@ class Handler(BaseHTTPRequestHandler):
                 "ok": True,
                 "amap_key": _mask(amap), "amap_set": bool(amap),
                 "model_key": _mask(mkey), "model_set": bool(mkey),
+                "flyai_key": _mask(config.FLYAI_API_KEY or ""), "flyai_set": bool(config.FLYAI_API_KEY),
                 "llm_model": config.LLM_MODEL, "pi_model": config.PI_MODEL,
                 "provider": config.PI_PROVIDER,
                 "engine_ready": pi_bridge.available()[0],
@@ -274,6 +275,7 @@ class Handler(BaseHTTPRequestHandler):
             updates = {}
             for field, env_key in (("amap_key", "AMAP_KEY"),
                                    ("model_key", "DASHSCOPE_API_KEY"),
+                                   ("flyai_key", "FLYAI_API_KEY"),
                                    ("pi_model", "PI_MODEL"),
                                    ("llm_model", "LLM_MODEL")):
                 val = (body.get(field) or "").strip()
@@ -314,6 +316,12 @@ class Handler(BaseHTTPRequestHandler):
             body = self._body()
             if body is None:
                 return self._error(400, "请求体不是合法 JSON")
+            # 只带 pinned：置顶/取消置顶
+            if body.get("pinned") is not None and body.get("plan") is None:
+                if not db.update_trip_pin(tid, user["id"], bool(body.get("pinned"))):
+                    return self._error(404, "行程不存在")
+                return self._json({"ok": True, "id": tid, "pinned": 1 if body.get("pinned") else 0})
+
             # 只带 title：重命名。历史行程里改名不该顺带重算一遍
             if body.get("title") is not None and body.get("plan") is None:
                 title = str(body.get("title") or "").strip()[:60]
@@ -372,6 +380,12 @@ class Handler(BaseHTTPRequestHandler):
         # ---------------- 攻略导出 ----------------
         if method == "POST" and path == "/api/guide":
             body = self._body() or {}
+            # 只带 pinned：置顶/取消置顶
+            if body.get("pinned") is not None and body.get("plan") is None:
+                if not db.update_trip_pin(tid, user["id"], bool(body.get("pinned"))):
+                    return self._error(404, "行程不存在")
+                return self._json({"ok": True, "id": tid, "pinned": 1 if body.get("pinned") else 0})
+
             # 只带 title：重命名。历史行程里改名不该顺带重算一遍
             if body.get("title") is not None and body.get("plan") is None:
                 title = str(body.get("title") or "").strip()[:60]
@@ -648,6 +662,12 @@ class Handler(BaseHTTPRequestHandler):
             body = self._body()
             if body is None:
                 return self._error(400, "请求体不是合法 JSON")
+            # 只带 pinned：置顶/取消置顶
+            if body.get("pinned") is not None and body.get("plan") is None:
+                if not db.update_trip_pin(tid, user["id"], bool(body.get("pinned"))):
+                    return self._error(404, "行程不存在")
+                return self._json({"ok": True, "id": tid, "pinned": 1 if body.get("pinned") else 0})
+
             # 只带 title：重命名。历史行程里改名不该顺带重算一遍
             if body.get("title") is not None and body.get("plan") is None:
                 title = str(body.get("title") or "").strip()[:60]

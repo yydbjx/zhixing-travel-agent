@@ -81,7 +81,8 @@ def _connect():
             start_date   TEXT,
             plan_json    TEXT NOT NULL,
             created_at   TEXT NOT NULL,
-            updated_at   TEXT NOT NULL
+            updated_at   TEXT NOT NULL,
+            pinned       INTEGER NOT NULL DEFAULT 0
         );
         CREATE INDEX IF NOT EXISTS idx_trips_user ON trips(user_id, id);
         CREATE TABLE IF NOT EXISTS shares (
@@ -99,6 +100,11 @@ def _connect():
         );
         """
     )
+    # 老库补字段：CREATE TABLE IF NOT EXISTS 不会给已存在的表加列
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(trips)")}
+    if "pinned" not in cols:
+        conn.execute("ALTER TABLE trips ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0")
+        conn.commit()
     conn.commit()
     _CONN = conn
     return conn
@@ -332,8 +338,8 @@ def list_trips(user_id, limit=50):
     with _LOCK:
         conn = _connect()
         rows = conn.execute(
-            "SELECT id, title, destination, days_count, start_date, updated_at "
-            "FROM trips WHERE user_id = ? ORDER BY id DESC LIMIT ?", (user_id, limit)
+            "SELECT id, title, destination, days_count, start_date, updated_at, pinned "
+            "FROM trips WHERE user_id = ? ORDER BY pinned DESC, id DESC LIMIT ?", (user_id, limit)
         ).fetchall()
     return [dict(r) for r in rows]
 
@@ -352,6 +358,18 @@ def get_trip(trip_id, user_id):
         "session_id": row["session_id"], "created_at": row["created_at"],
         "updated_at": row["updated_at"], "plan": _plan_loads(row["plan_json"]),
     }
+
+
+def update_trip_pin(trip_id, user_id, pinned):
+    """置顶/取消置顶：列表按 pinned 优先、其余按时间倒序。"""
+    with _LOCK:
+        conn = _connect()
+        cur = conn.execute(
+            "UPDATE trips SET pinned = ? WHERE id = ? AND user_id = ?",
+            (1 if pinned else 0, trip_id, user_id),
+        )
+        conn.commit()
+        return cur.rowcount > 0
 
 
 def update_trip_title(trip_id, user_id, title):

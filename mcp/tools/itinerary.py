@@ -111,7 +111,7 @@ def _meal_pick(pool, kind, used, food_want):
         if (p.get("name") or "") not in used:
             return p
     return None
-TRANSPORT_PER_DAY = {"步行": 0, "公交": 20, "自驾": 80}
+TRANSPORT_PER_DAY = {"步行": 0, "公交": 20, "地铁": 30, "打车": 90, "自驾": 80}
 MAX_DAYS = 30
 
 # 来源码 -> (显示名, 是否降级)。local 绝不能显示成「高德」：
