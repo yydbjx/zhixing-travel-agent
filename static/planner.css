@@ -205,6 +205,38 @@ body.resizing { cursor: col-resize; user-select: none; }
 
 /* 天头药丸：住宿 / 去程 / 返程 */
 .dh-pills { display: flex; flex-wrap: wrap; gap: 5px; padding: 0 0 7px 25px; }
+
+/* ---------- 交通方式：五格分段控件（整趟 / 当天） ---------- */
+.mode-bar {
+  flex: 0 0 100%; display: flex; align-items: center; gap: 6px;
+  padding: 0; margin: 1px 0 0;
+}
+.mb-lab { flex: none; font-size: 10.5px; color: var(--muted); letter-spacing: .02em; }
+.mb-seg {
+  flex: 1; min-width: 0; display: flex; gap: 1px; padding: 2px;
+  background: var(--panel-2); border: 1px solid var(--line); border-radius: 9px;
+}
+.mb-seg button {
+  flex: 1; min-width: 0; padding: 3px 0; border: 0; border-radius: 6px; background: none;
+  color: var(--muted); font-size: 10.5px; line-height: 1.5; cursor: pointer;
+  transition: background .14s ease, color .14s ease;
+}
+.mb-seg button:hover { color: var(--text-2); }
+.mb-seg button.on {
+  background: var(--panel); color: var(--accent-2); font-weight: 600;
+  box-shadow: 0 1px 3px rgba(90, 60, 30, .12);
+}
+html[data-theme="dark"] .mb-seg button.on { box-shadow: 0 1px 3px rgba(0, 0, 0, .5); }
+.mb-src { flex: none; font-style: normal; font-size: 10px; color: var(--muted); opacity: .8; }
+.mb-src.own { color: var(--accent-2); opacity: 1; }
+
+/* 行程顶部那一条：整趟怎么走 */
+.mode-bar.trip {
+  flex: 0 0 auto; margin: 0 0 8px; padding: 6px 8px 6px 10px;
+  border: 1px solid var(--line); border-radius: 12px; background: var(--panel);
+}
+.mode-bar.trip .mb-lab { color: var(--text-2); font-weight: 600; font-size: 10.8px; }
+
 .dpill {
   display: inline-flex; align-items: center; gap: 5px; max-width: 100%;
   padding: 4px 9px; border-radius: 999px; border: 1px solid var(--line);
@@ -295,20 +327,56 @@ body.dragging-now .dp-grip { cursor: grabbing; }
 }
 
 /* 点与点之间的交通段 */
-.leg {
-  display: flex; align-items: center; gap: 5px; height: 19px; padding: 0 6px 0 16px;
-  font-size: 10.5px; color: var(--muted); background: none; border: 0; border-radius: 6px;
-  margin-left: 0; width: fit-content; max-width: 100%;
-}
-.leg:hover { color: var(--text-2); background: var(--row-hover); }
-.leg-pin { font-style: normal; font-size: 9.5px; color: var(--accent-2); opacity: .85; }
-/* 这行是可点的：给个「改」字，不然后没人知道能点 */
-.leg-edit { font-style: normal; font-size: 9.5px; color: var(--muted); opacity: 0;
-  border: 1px solid var(--line); border-radius: 999px; padding: 0 5px; transition: opacity .15s ease; }
-.leg:hover .leg-edit { opacity: .9; color: var(--accent-2); border-color: var(--accent); }
-.leg svg { opacity: .7; }
-.leg em { font-style: normal; opacity: .65; }
 
+/* 酒店往返段：比通勤胶囊更轻，只交代「从住处到第一站」这段 */
+.hleg {
+  display: flex; align-items: center; gap: 5px; width: 100%; height: 20px;
+  padding: 0 6px 0 15px; margin: 0; border: 0; border-radius: 8px; background: none;
+  font-size: 10px; color: var(--muted); text-align: left;
+}
+.hleg:hover { background: var(--row-hover); color: var(--text-2); }
+.hleg svg { flex: none; opacity: .6; }
+.hleg > svg:last-child { opacity: .4; margin-left: 1px; }
+.hleg:hover > svg:last-child { opacity: .75; }
+.hleg-txt { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hleg-meta { flex: none; font-variant-numeric: tabular-nums; opacity: .9; }
+.hleg.own { color: var(--accent-2); }
+.hleg.own svg { opacity: .75; }
+
+/* 段胶囊：线—胶囊—线，常态就是可点的控件（对齐 TREK 的 RouteConnector）。
+   继承态是虚描边 + 灰字；单独指定过的是实描边 + 主色，右上一个小圆点。 */
+.leg {
+  display: flex; align-items: center; gap: 6px; width: 100%;
+  height: 24px; padding: 0 8px 0 34px; margin: 0; border: 0; border-radius: 8px;
+  background: none; text-align: left;
+}
+/* 「线—胶囊—线」：两端细线把两行连起来，别人才看得出这是一段路 */
+.leg::before {
+  content: ""; flex: none; width: 11px; height: 1px; background: var(--line);
+}
+.leg::after {
+  content: ""; flex: 1 1 auto; height: 1px; background: var(--line); opacity: .75;
+}
+.leg-pill {
+  display: inline-flex; align-items: center; gap: 4px; max-width: 100%;
+  height: 19px; padding: 0 7px 0 6px; border-radius: 999px;
+  border: 1px dashed var(--line); background: var(--pill, var(--panel));
+  color: var(--muted); font-size: 10px; line-height: 1;
+  transition: border-color .14s ease, background .14s ease, color .14s ease;
+}
+.leg:hover .leg-pill { border-color: var(--accent); color: var(--text-2); }
+.leg.own .leg-pill {
+  border-style: solid; border-color: color-mix(in srgb, var(--accent) 55%, var(--line));
+  background: var(--accent-soft); color: var(--accent-2);
+}
+.leg-pill b { font-weight: 600; font-size: 10px; }
+.leg-min { color: var(--muted); }
+.leg.own .leg-min { color: color-mix(in srgb, var(--accent-2) 75%, var(--muted)); }
+.leg svg { flex: none; opacity: .75; }
+.leg em { font-style: normal; opacity: .6; }
+.leg-dot { width: 4px; height: 4px; border-radius: 50%; background: var(--accent); flex: none; }
+.leg-pill > svg:last-child { opacity: .45; margin-left: 1px; }
+.leg:hover .leg-pill > svg:last-child { opacity: .8; }
 
 .add-inline { background: none; border: 1px dashed var(--line); border-radius: 8px;
   color: var(--muted); font-size: 11.5px; padding: 6px; margin-top: 2px; }
@@ -557,6 +625,7 @@ html[data-theme="dark"] .empty-stage { background: linear-gradient(180deg, rgba(
   padding: 7px 10px; border-radius: 7px; font-size: 12px; color: var(--text-2); white-space: nowrap; }
 .ctx button:hover { background: var(--panel-2); color: var(--text); }
 .ctx button.danger { color: var(--warn); }
+.ctx-sep { display: block; height: 1px; margin: 4px 6px; background: var(--line); }
 
 /* ---------- 浮层面板 ---------- */
 .sheet-mask { position: fixed; inset: 0; z-index: 900; display: flex; padding: 20px;
@@ -882,27 +951,6 @@ body.dragging-now .day-h, body.dragging-now .spot, body.dragging-now .prow { cur
   font-size: 11.5px; line-height: 1.6; resize: vertical; min-height: 34px;
 }
 
-/* ---------- 行程顶部的住宿 / 交通 ---------- */
-.trip-block {
-  display: flex; flex-direction: column; gap: 6px; margin-bottom: 12px;
-  padding-bottom: 11px; border-bottom: 1px dashed var(--line);
-}
-.tb-row {
-  display: flex; align-items: center; gap: 9px; width: 100%; text-align: left;
-  padding: 7px 9px; border-radius: 9px; border: 1px solid var(--line);
-  background: var(--panel); color: var(--text); cursor: pointer;
-  transition: border-color .14s ease, background .14s ease;
-}
-.tb-row:hover { border-color: var(--accent); }
-.tb-ico {
-  flex: none; width: 22px; height: 22px; border-radius: 7px; display: grid; place-items: center;
-  background: var(--accent-soft); color: var(--accent-2); font-size: 11.5px; font-weight: 600;
-}
-.tb-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
-.tb-main b { font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.tb-main small { font-size: 11px; color: var(--muted); overflow: hidden;
-  text-overflow: ellipsis; white-space: nowrap; }
-.tb-edit { flex: none; font-size: 11px; color: var(--accent-2); }
 .day-flag {
   font-style: normal; font-size: 10.5px; color: var(--accent-2);
   background: var(--accent-soft); border-radius: 999px; padding: 1px 6px;
@@ -1054,17 +1102,6 @@ body.dragging-now .day-h, body.dragging-now .spot, body.dragging-now .prow { cur
 }
 .bk-foot .ghost.danger { color: var(--warn); }
 
-/* 行程块里「市内交通」那一行 */
-.tb-local {
-  display: flex; align-items: center; gap: 5px; padding: 2px 9px 0;
-  font-size: 11px; color: var(--muted);
-}
-.tb-local b { color: var(--text-2); font-size: 11.5px; }
-.tb-link {
-  margin-left: auto; border: 0; background: none; color: var(--accent-2);
-  font-size: 11px; padding: 2px 4px; cursor: pointer;
-}
-.tb-link:hover { text-decoration: underline; }
 @media (max-width: 520px) { .bk-grid { grid-template-columns: 1fr; } }
 
 /* 换餐厅列表 */
@@ -1095,4 +1132,3 @@ html[data-theme="dark"] .marker-cluster-large div {
 
 .dpill.add { border-style: dashed; color: var(--muted); }
 .dpill.add:hover { color: var(--accent-2); border-color: var(--accent); }
-.dpill.local { color: var(--text-2); }

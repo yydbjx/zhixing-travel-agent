@@ -745,6 +745,28 @@ def main():
               and all(x.get("url") for x in priced),
               "%d 条，价位 %s" % (len(items96), [x.get("price") for x in priced[:3]]))
 
+    # AC-97 交通三层：整趟默认 / 当天覆盖 / 单段覆盖
+    if tid:
+        _, tr97, _ = A.req("/api/trips", "POST",
+                           {"plan": copy.deepcopy(base), "title": "验收-交通三层"})
+        t97 = tr97.get("id")
+        _, got97, _ = A.req("/api/trips/%s" % t97)
+        p97 = (got97 or {}).get("plan") or {}
+        # 第一天单独设成打车，然后整趟默认改成地铁
+        p97["days"][0]["transportation"] = "打车"
+        A.req("/api/trips/%s" % t97, "PATCH", {"plan": p97, "transport": "地铁"})
+        _, fin97, _ = A.req("/api/trips/%s" % t97)
+        f97 = (fin97 or {}).get("plan") or {}
+        d0, d1 = (f97.get("days") or [{}, {}])[0], (f97.get("days") or [{}, {}])[1]
+        ok97 = (f97.get("local_transport") == "地铁"
+                and (d0.get("transportation") or "").strip() == "打车" and d0.get("mode") == "打车"
+                and (d1.get("transportation") or "").strip() == "" and d1.get("mode") == "地铁")
+        check("AC-97", "交通三层：改整趟默认不覆盖单独设过的天",
+              ok97, "整趟=%s D1=%s/%s D2=%s/%s" % (
+                  f97.get("local_transport"), d0.get("transportation"), d0.get("mode"),
+                  d1.get("transportation"), d1.get("mode")))
+        A.req("/api/trips/%s" % t97, "DELETE")
+
     # ---------- 汇总 ----------
     print("\n" + "=" * 56)
     print("通过 %d 项，失败 %d 项，跳过 %d 项" % (len(passed), len(failed), len(skipped)))

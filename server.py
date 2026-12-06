@@ -605,7 +605,9 @@ class Handler(BaseHTTPRequestHandler):
         card = next((c for c in result.get("cards") or [] if c.get("type") == "itinerary"), None)
         if not card or not isinstance(card.get("data"), dict):
             return None
-        fresh = card["data"]
+        # 模型给的是建计划结果：这里过一遍重算，补上 day.mode / 酒店往返段 /
+        # 三层交通的生效值，否则新行程打开时这些都得等第一次编辑才出现
+        fresh = recalc.recompute(card["data"])
         old = {}
         if trip_id:
             trip = db.get_trip(trip_id, user["id"])

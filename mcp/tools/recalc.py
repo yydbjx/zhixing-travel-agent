@@ -242,13 +242,27 @@ def item_diff(before_plan, after_plan):
 
 
 def recompute(plan, home=None, transport=None):
-    """返回重算后的新 plan（深拷贝），并附一份 diff。"""
+    """返回重算后的新 plan（深拷贝），并附一份 diff。
+
+    交通是三层的：整趟默认（local_transport）→ 当天覆盖（day.transportation，
+    为空表示继承）→ 单段覆盖（spot.transit_manual，为空表示继承当天）。
+    transport 参数改的是**整趟默认**，已经单独指定过的天不会被顺手改掉。
+    """
     new = copy.deepcopy(plan or {})
     days = new.get("days") or []
 
     hotel = new.get("hotel") or {}
     if home is None and hotel.get("lng") is not None:
         home = (hotel.get("lng"), hotel.get("lat"))
+
+    trip_mode = (transport or new.get("local_transport") or "").strip()
+    if not trip_mode:
+        trip_mode = next((d.get("transportation") for d in days
+                          if (d.get("transportation") or "").strip()), "") or "公交"
+    if transport:
+        new["local_transport"] = transport
+    else:
+        new["local_transport"] = trip_mode
 
     skipped = []
 
@@ -260,13 +274,17 @@ def recompute(plan, home=None, transport=None):
 
     for day in days:
         idx = day.get("index")
-        mode = transport or day.get("transportation") or "公交"
-        day["transportation"] = mode
+        own = (day.get("transportation") or "").strip()
+        mode = own or trip_mode
+        day["transportation"] = own       # 留空 = 继承整趟，别写死
+        day["mode"] = mode                # 生效值，页面直接显示这个
+        hmode = (day.get("hotel_mode") or "").strip()   # 酒店往返段单独指定的方式
 
         rows = _day_rows(day)
         attrs = [it for kind, it in rows if kind == "a" and not it.get("skipped")]
 
-        prev = day.get("hotel_coord") or home
+        home_pt = day.get("hotel_coord") or home
+        prev = home_pt
         if prev is None:
             first = next((a for a in attrs if a.get("lng") is not None), None)
             prev = (first["lng"], first["lat"]) if first else None
@@ -291,9 +309,15 @@ def recompute(plan, home=None, transport=None):
             km = schedule.distance_km(prev, pt) if prev else None
             if km is None:
                 km = 0
-            # 这一段用户点过「步行/公交/自驾」就听他的，否则跟着当天默认走
+            # 这一段用户点过方式就听他的；酒店到第一站听酒店段的；其余跟当天（再退到整趟）
             manual = (a.get("transit_manual") or "").strip()
-            tmin, tmode = schedule.transit(manual or mode, km, manual=bool(manual))
+            if manual:
+                seg, locked = manual, True
+            elif hmode and not kept:
+                seg, locked = hmode, True
+            else:
+                seg, locked = mode, False
+            tmin, tmode = schedule.transit(seg, km, manual=locked)
             arrive = cursor + tmin
             stay = int(a.get("visit_duration") or schedule.stay_minutes(a))
             windows = schedule.parse_open(a.get("open_time"))
@@ -350,6 +374,22 @@ def recompute(plan, home=None, transport=None):
         day["items"] = _items(day)
         day["note"] = _note(day, kept)
         day["transport_cost"] = TRANSPORT_PER_DAY.get(mode, 20)
+
+        # 酒店往返段：第一站之前 / 最后一站之后。没有住宿坐标就不画这两段。
+        day.pop("hotel_leg", None)
+        far = [a for a in kept if a.get("lng") is not None]
+        if home_pt and far:
+            base, locked = (hmode, True) if hmode else (mode, False)
+            k1 = schedule.distance_km(home_pt, (far[0]["lng"], far[0]["lat"])) or 0
+            k2 = schedule.distance_km((far[-1]["lng"], far[-1]["lat"]), home_pt) or 0
+            m1, t1 = schedule.transit(base, k1, manual=locked)
+            m2, _t2 = schedule.transit(base, k2, manual=locked)
+            day["hotel_leg"] = {
+                "name": hotel.get("name") or "住宿",
+                "mode": t1, "manual": bool(hmode),
+                "to_first": {"km": round(k1, 2), "min": m1},
+                "from_last": {"km": round(k2, 2), "min": m2},
+            }
         day["description"] = "、".join(a.get("name") or "" for a in kept) or "自由活动"
 
     # ---- 预算：门票/餐饮/交通从明细累加，住宿沿用原值（改顺序不该改房价）----

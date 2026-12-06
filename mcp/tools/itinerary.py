@@ -721,7 +721,7 @@ def _schedule_days(ranked, want_types, meal_pool, weather, start, days,
             "tmax": w.get("tmax"), "tmin": w.get("tmin"), "rain_prob": w.get("rain_prob"),
             "theme": theme, "note": note,
             "attractions": day_attr, "meals": day_meals,
-            "transportation": transport,
+            "transportation": "",       # 空 = 继承整趟默认，别把每天写死
             "transport_cost": TRANSPORT_PER_DAY.get(transport, 20),
             "items": items,
         })
@@ -939,6 +939,7 @@ def build_plan(destination, days=2, start_date=None, end_date=None, interests=No
         "destination": city, "matched": not generic, "tagline": tagline,
         "start_date": start.isoformat(), "days_count": days,
         "interests": interests, "days": plan_days, "summary": summary, "tips": tips,
+        "local_transport": transport,
         "poi_source": source, "hotel": hotel,
         "weather_source": "open-meteo.com" if weather else "未取到预报",
         # 纯追加字段：把「数据来自哪、几点取的」摆到台面上

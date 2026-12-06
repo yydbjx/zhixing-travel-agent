@@ -354,7 +354,8 @@ def render_html(plan, title=None, highlight=None, extras=None, readonly=None):
                         round((s.get("hotel_cost") or 0) / max(1, n_days - 1))))
     if d.get("transportation") or True:
         prep.append("市内交通按 <b>%s</b> 估算，共 ¥%s；不含城际大交通" % (
-            _e(next((x.get("transportation") for x in days if x.get("transportation")), "公交")),
+            _e(next((x.get("mode") or x.get("transportation") for x in days
+                     if (x.get("mode") or x.get("transportation"))), "公交")),
             _money(s.get("transport_cost"))))
     prep_html = ('<h2>出发前，先记住这几件事</h2><ul class="prep">%s</ul>'
                  % "".join("<li>%s</li>" % p for p in prep)) if prep else ""
@@ -578,7 +579,8 @@ def render_html(plan, title=None, highlight=None, extras=None, readonly=None):
                        _money(route.get("distance_km")),
                        _e(route.get("duration_text") or "%s 分钟" % route.get("duration_min") or "—"),
                        _e(route.get("advice") or "")))
-    transit_modes = sorted({x.get("transportation") for x in days if x.get("transportation")})
+    transit_modes = sorted({x.get("mode") or x.get("transportation") for x in days
+                            if (x.get("mode") or x.get("transportation"))})
     if transit_modes or s.get("transport_cost"):
         transit += ('<div class="transit"><span class="k">市内交通</span>　'
                     '<b>%s</b>　共 ¥%s<div class="k" style="margin-top:6px">'
