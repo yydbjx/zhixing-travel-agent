@@ -1568,8 +1568,6 @@
     return ((it && it.transit_manual) || "").trim() || dayMode(day);
   }
 
-  function localMode() { return tripMode(); }
-
   /* 表单里一个字段 */
   function field(label, id, value, opts) {
     opts = opts || {};
