@@ -380,7 +380,7 @@
     paintSelection();
   }
 
-  /* 大交通卡片：TREK 那种「XX 至 XX + 时刻 + 车次」的整块
+  /* 大交通卡片：「A 至 B + 时刻 + 车次」的整块
      去程放最上面、返程放最后一天下面；没填就只在首/尾给一个「＋ 加去程」的窄卡 */
   /* ---------------- 大交通：booking（可拖天 / 带状态 / 可多段） ----------------
      以前只有 travel.in / travel.out 两份表单值，所以卡片是死的。现在每段是
@@ -497,7 +497,7 @@
     return '<div class="dh-pills">' + pills.join("") + modeBar(day) + "</div>";
   }
 
-  /* 酒店 ↔ 行程的往返段。TREK 的 HotelRouteConnector：住在哪、走过去多久。
+  /* 酒店 ↔ 行程的往返段：住在哪、走过去多久。
      没住宿坐标或者当天没有点位时，后端不给这两段，这里也就不画。 */
   function hlegHtml(day, which) {
     var hl = day.hotel_leg;
@@ -768,7 +768,7 @@
       });
       km = Math.round(km * 10) / 10;
       total += km;
-      // 段落名学 TREK：不是「这天主题」，是这段路从哪儿走到哪儿
+      // 段落名用起点到终点，而不是这天的主题
       var stops = (d.attractions || []).filter(function (a) { return !a.skipped && a.name; });
       var seg = stops.length > 1
         ? stops[0].name + " 去 " + stops[stops.length - 1].name
@@ -827,7 +827,7 @@
   }
 
   /* ---------------- 预订路线：去程 / 返程 ----------------
-     TREK 的「显示所有预订路线」：把带端点的预订画成地图上的线。
+     「显示所有预订路线」：把带端点的预订画成地图上的线。
      我们的预订是大交通（去程/返程），车站/机场的名字有、坐标没有，
      所以按「高铁→站 / 飞机→机场」补个后缀去地理编码，结果存 localStorage。 */
   function geoCache() {
@@ -1105,7 +1105,7 @@
     paintSelection();
   }
 
-  /* 整趟视野：全部点位 + 住宿一起取景（TREK 的「显示整趟行程」） */
+  /* 整趟视野：全部点位 + 住宿一起取景 */
   function fitAll() {
     if (!S.map || !hasPlan()) { return; }
     var pts = [];

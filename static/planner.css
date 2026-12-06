@@ -50,7 +50,7 @@ html[data-theme="dark"] {
 
 * { box-sizing: border-box; }
 
-/* 细滚动条：平时几乎看不见，悬停才浮出来（TREK 也是这个观感） */
+/* 细滚动条：平时几乎看不见，悬停才浮出来 */
 * { scrollbar-width: thin; scrollbar-color: var(--bar) transparent; }
 *::-webkit-scrollbar { width: 6px; height: 6px; }
 *::-webkit-scrollbar-track { background: transparent; }
@@ -117,7 +117,7 @@ b { font-weight: 600; }
 /* ---------- 三栏：面板浮在地图上 ----------
    地图铺满整个 stage，尺寸永远不变；左右面板是叠在上面的浮层，
    收起只是把面板自己的宽度收到 0。地图既不 resize 也不重新 fitBounds，
-   所以展开/收起时看不出「移动」——TREK 用的也是这个结构。 */
+   所以展开/收起时看不出「移动」。 */
 .stage { position: relative; flex: 1; min-height: 0; overflow: hidden; }
 
 .panel {
@@ -132,7 +132,7 @@ b { font-weight: 600; }
 body.resizing .panel { transition: none; }
 .panel.collapsed { opacity: 0; box-shadow: none; pointer-events: none; }
 
-/* ---------- 边缘的收起/展开按钮（对齐 TREK 的 PanelTab） ----------
+/* ---------- 边缘的收起/展开按钮（贴在面板内边缘的「耳朵」） ----------
    打开时是一枚贴在面板内边缘的「耳朵」：压进面板 8px、外露 28px，只圆外侧；
    收起后变成实心强调色方块，退到距边 10px 处，提示「点我拉回来」。 */
 .panel-tab {
@@ -178,7 +178,7 @@ body.resizing { cursor: col-resize; user-select: none; }
 .ph-icon.on { background: var(--accent-soft); border-color: var(--accent); color: var(--accent-2); }
 .ph-icon[hidden] { display: none; }
 
-/* ---------- 左栏：行程（TREK 式天卡） ---------- */
+/* ---------- 左栏：行程（天卡） ---------- */
 .pbody { flex: 1; min-height: 0; overflow-y: auto; padding: 10px 10px 96px; }
 .day {
   margin-bottom: 12px; padding: 8px 8px 6px;
@@ -253,7 +253,7 @@ html[data-theme="dark"] .mb-seg button.on { box-shadow: 0 1px 3px rgba(0, 0, 0, 
 .items { display: flex; flex-direction: column; gap: 2px; border-radius: 10px; padding: 2px; }
 .items.over { background: rgba(201, 118, 43, .07); outline: 1px dashed var(--accent); }
 
-/* 行：对齐 TREK —— 左侧抓手 / 圆形缩略图 / 标题带分类小图标 /
+/* 行：左侧抓手 / 圆形缩略图 / 标题带分类小图标 /
    第二行「时间药丸 + 灰色地址」/ 悬停才露出的 上下箭头·圆钮·⋯ */
 .spot, .meal-row, .note-row {
   display: flex; align-items: center; gap: 8px; width: 100%; text-align: left;
@@ -290,7 +290,7 @@ body.dragging-now .dp-grip { cursor: grabbing; }
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .row-pills { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 3px; }
 
-/* 白色小药丸：时间 / 门票 / 评分 / 餐次 —— 与 TREK 的 TimePill、SoftPill 同尺寸 */
+/* 白色小药丸：时间 / 门票 / 评分 / 餐次，统一尺寸 */
 .dp-pill { display: inline-flex; align-items: center; gap: 4px; height: 20px; flex: none;
   padding: 0 8px; border-radius: 999px; background: var(--pill);
   border: 1px solid var(--line-soft); box-shadow: 0 1px 2px rgba(0, 0, 0, .04);
@@ -400,7 +400,7 @@ html[data-theme="dark"] .tl-status.confirmed { color: #59d09b; }
   border: 1px solid var(--line); color: var(--muted); opacity: .85;
 }
 
-/* 段胶囊：线—胶囊—线，常态就是可点的控件（对齐 TREK 的 RouteConnector）。
+/* 段胶囊：线—胶囊—线，常态就是可点的控件。
    继承态是虚描边 + 灰字；单独指定过的是实描边 + 主色，右上一个小圆点。 */
 .leg {
   display: flex; align-items: center; gap: 6px; width: 100%;
@@ -541,7 +541,7 @@ html[data-theme="dark"] .map-legend { background: rgba(18, 27, 45, .92); }
   background: var(--panel); color: var(--text); font-size: 12.5px; font-weight: 600; }
 .add-place span { color: var(--accent); margin-right: 4px; }
 .add-place:hover { border-color: var(--accent); }
-/* 只看某天时冒出来的提示：点它就回整趟（TREK 的「显示整趟行程」） */
+/* 只看某天时冒出来的提示：点它就回整趟 */
 .scope-chip {
   display: flex; align-items: center; gap: 6px; align-self: flex-start;
   padding: 4px 9px; border-radius: 999px; font-size: 11.5px;
