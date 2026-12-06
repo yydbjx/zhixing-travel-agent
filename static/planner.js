@@ -2949,14 +2949,81 @@
     $("drawer-mask").hidden = false;
     loadTrips().then(function (list) {
       $("trip-list").innerHTML = list.length ? list.map(function (t) {
-        return '<button class="trip-row' + (t.id === S.tripId ? " on" : "") + '" data-id="' + t.id + '">' +
-          "<b>" + escapeHtml(t.title) + "</b><small>" + escapeHtml(t.destination) + " · " +
-          t.days_count + " 天 · " + escapeHtml(String(t.updated_at || "").slice(5, 16)) + "</small></button>";
+        return '<div class="trip-row' + (t.id === S.tripId ? " on" : "") + '" data-id="' + t.id + '">' +
+          '<button class="tr-open" data-id="' + t.id + '"><b>' + escapeHtml(t.title) + "</b><small>" +
+          escapeHtml(t.destination) + " · " + t.days_count + " 天 · " +
+          escapeHtml(String(t.updated_at || "").slice(5, 16)) + "</small></button>" +
+          '<button class="tr-more" data-tr="' + t.id + '" data-title="' +
+          escapeHtml(t.title) + '" aria-label="管理这份行程" title="管理">⋯</button></div>';
       }).join("") : '<div class="list-hint">还没有保存过的行程。</div>';
     });
   }
 
   function closeDrawer() { $("drawer-mask").hidden = true; }
+
+  /* 历史行程的管理：重命名 / 删除（删除要二次确认，行程删了没法撤销） */
+  function tripMenu(anchor, id, title) {
+    var items = [
+      { label: "打开这份行程", act: "open" },
+      { label: "重命名", act: "rename" },
+      { label: "删除", act: "del", danger: true }
+    ];
+    menu(anchor, items, function (i) {
+      var it = items[i];
+      if (it.act === "open") { loadTrip(id); return; }
+      if (it.act === "rename") { renameTrip(id, title); return; }
+      if (it.act === "del") { confirmDeleteTrip(id, title); }
+    });
+  }
+
+  function renameTrip(id, title) {
+    var mask = sheet("重命名行程",
+      '<div class="bk"><label class="field"><span>标题</span>' +
+      '<input id="tr-title" value="' + escapeHtml(title) + '" maxlength="40" placeholder="比如 成都 5 天"></label>' +
+      '<div class="bk-foot"><button class="primary" id="tr-save">保存</button></div></div>');
+    var input = mask.querySelector("#tr-title");
+    input.focus();
+    input.setSelectionRange(input.value.length, input.value.length);
+    function save() {
+      var v = input.value.trim();
+      if (!v) { toast("标题不能为空"); return; }
+      api("/api/trips/" + id, { method: "PATCH", body: { title: v } })
+        .then(function () {
+          mask.remove();
+          toast("已改名为「" + v + "」");
+          if (id === S.tripId) { $("trip-title").textContent = v; }
+          openDrawer();
+        })
+        .catch(function (e) { toast("改名失败：" + e.message); });
+    }
+    mask.querySelector("#tr-save").addEventListener("click", save);
+    input.addEventListener("keydown", function (e) {
+      if (e.key === "Enter") { e.preventDefault(); save(); }
+    });
+  }
+
+  function confirmDeleteTrip(id, title) {
+    var mask = sheet("删除行程",
+      '<div class="bk"><p class="bk-hint">要删掉 <b>' + escapeHtml(title) + "</b> 吗？" +
+      "行程和它的分享链接都会一起消失，删了不能撤销。</p>" +
+      '<div class="bk-foot"><button class="ghost" id="tr-cancel">再想想</button>' +
+      '<button class="ghost danger" id="tr-del">删除</button></div></div>');
+    mask.querySelector("#tr-cancel").addEventListener("click", function () { mask.remove(); });
+    mask.querySelector("#tr-del").addEventListener("click", function () {
+      api("/api/trips/" + id, { method: "DELETE" })
+        .then(function () {
+          mask.remove();
+          toast("已删除「" + title + "」");
+          if (id === S.tripId) {
+            // 删的是当前这份：清空界面，别让用户对着一份不存在的行程继续编辑
+            S.tripId = null; S.plan = null; S.hist = []; S.sel = null;
+            renderAll();
+          }
+          openDrawer();
+        })
+        .catch(function (e) { toast("删除失败：" + e.message); });
+    });
+  }
 
   /* ---------------- 胶囊对话 ---------------- */
   function showThread(on) {
@@ -3531,7 +3598,9 @@
     $("btn-new-trip").addEventListener("click", newTrip);
     $("btn-settings").addEventListener("click", function () { closeDrawer(); openSettings(); });
     $("trip-list").addEventListener("click", function (e) {
-      var row = e.target.closest("[data-id]");
+      var more = e.target.closest("[data-tr]");
+      if (more) { tripMenu(more, +more.dataset.tr, more.dataset.title || ""); return; }
+      var row = e.target.closest(".tr-open");
       if (row) { loadTrip(+row.dataset.id); }
     });
 

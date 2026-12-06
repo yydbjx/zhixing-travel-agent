@@ -314,6 +314,15 @@ class Handler(BaseHTTPRequestHandler):
             body = self._body()
             if body is None:
                 return self._error(400, "请求体不是合法 JSON")
+            # 只带 title：重命名。历史行程里改名不该顺带重算一遍
+            if body.get("title") is not None and body.get("plan") is None:
+                title = str(body.get("title") or "").strip()[:60]
+                if not title:
+                    return self._error(400, "标题不能为空")
+                if not db.update_trip_title(tid, user["id"], title):
+                    return self._error(404, "行程不存在")
+                return self._json({"ok": True, "id": tid, "title": title})
+
             plan = body.get("plan")
             if not isinstance(plan, dict) or not plan.get("days"):
                 return self._error(400, "没有可保存的行程数据")
@@ -363,6 +372,15 @@ class Handler(BaseHTTPRequestHandler):
         # ---------------- 攻略导出 ----------------
         if method == "POST" and path == "/api/guide":
             body = self._body() or {}
+            # 只带 title：重命名。历史行程里改名不该顺带重算一遍
+            if body.get("title") is not None and body.get("plan") is None:
+                title = str(body.get("title") or "").strip()[:60]
+                if not title:
+                    return self._error(400, "标题不能为空")
+                if not db.update_trip_title(tid, user["id"], title):
+                    return self._error(404, "行程不存在")
+                return self._json({"ok": True, "id": tid, "title": title})
+
             plan = body.get("plan")
             if not isinstance(plan, dict) or not plan.get("days"):
                 return self._error(400, "没有可导出的行程数据")
@@ -630,6 +648,15 @@ class Handler(BaseHTTPRequestHandler):
             body = self._body()
             if body is None:
                 return self._error(400, "请求体不是合法 JSON")
+            # 只带 title：重命名。历史行程里改名不该顺带重算一遍
+            if body.get("title") is not None and body.get("plan") is None:
+                title = str(body.get("title") or "").strip()[:60]
+                if not title:
+                    return self._error(400, "标题不能为空")
+                if not db.update_trip_title(tid, user["id"], title):
+                    return self._error(404, "行程不存在")
+                return self._json({"ok": True, "id": tid, "title": title})
+
             plan = body.get("plan")
             if not isinstance(plan, dict) or not plan.get("days"):
                 return self._error(400, "没有可保存的行程数据")

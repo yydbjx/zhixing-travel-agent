@@ -14,7 +14,7 @@ import copy
 import db
 from ..registry import ToolError, register
 from . import schedule
-from .itinerary import _is_indoor, _ticket_price
+from .itinerary import _is_food, _is_indoor, _is_shop, _is_transit_node, _ticket_price
 from .poi import search_places
 from .recalc import recompute
 
@@ -32,6 +32,9 @@ _SCHEMA = {
                    "description": "要删掉的点位名称，如 [\"清净寺\"]"},
         "add": {"type": "array", "items": {"type": "string"},
                 "description": "要新增的点位关键词，如 [\"咖啡\"]，会搜真实地点追加到当天末尾"},
+        "meal": {"type": "string",
+                 "description": "把某一餐换成这类餐厅的关键词，如 火锅、面馆；配合 meal_slot 用"},
+        "meal_slot": {"type": "string", "description": "换哪一餐：早餐/午餐/晚餐，默认晚餐"},
     },
     "required": ["edit_token"],
 }
@@ -71,11 +74,22 @@ def _to_attr(p):
 
 
 def _used_names(plan):
+    """已经出现过的名字：景点和三餐都算。
+
+    只收景点会让「加一个火锅」把已经当午饭吃过的馆子又加成一个景点。
+    """
     names = set()
     for d in plan.get("days") or []:
         for a in d.get("attractions") or []:
             names.add(a.get("name"))
+        for m in d.get("meals") or []:
+            names.add(m.get("name"))
     return names
+
+
+def _is_sight(p):
+    """能当景点加的 POI：餐厅、商店、地铁站都不算。"""
+    return not (_is_food(p) or _is_shop(p) or _is_transit_node(p))
 
 
 def _indoor_candidates(city, used, need):
@@ -92,7 +106,7 @@ def _indoor_candidates(city, used, need):
             name = p.get("name")
             if not name or name in used or name in seen:
                 continue
-            if not _is_indoor(p):
+            if not _is_indoor(p) or not _is_sight(p):
                 continue
             seen.add(name)
             found.append(p)
@@ -104,7 +118,8 @@ def _indoor_candidates(city, used, need):
           "在**现有行程**上增删换点：把某天某时段换成室内、删掉指定点位、按关键词补一个地点。"
           "用户要求「改一下/换掉/删掉/加一个」时用它，不要用 build_plan 重排（重排会把没让改的天也换掉）。"
           "必须传本轮对话里给出的 edit_token。", _SCHEMA)
-def revise(edit_token, day=None, indoor_slot=None, remove=None, add=None):
+def revise(edit_token, day=None, indoor_slot=None, remove=None, add=None,
+           meal=None, meal_slot=None):
     scope = db.get_edit_scope(edit_token)
     if not scope:
         raise ToolError("修改令牌无效或已过期，请让用户重新发起这一轮")
@@ -168,13 +183,43 @@ def revise(edit_token, day=None, indoor_slot=None, remove=None, add=None):
                     items = search_places(city, kw, limit=5).get("items") or []
                 except Exception:  # noqa: BLE001
                     continue
-                pick = next((p for p in items if p.get("name") and p.get("name") not in used), None)
+                pick = next((p for p in items
+                             if p.get("name") and p.get("name") not in used and _is_sight(p)), None)
                 if not pick:
                     notes.append("「%s」没搜到可加的地点" % kw)
                     continue
                 used.add(pick.get("name"))
                 d["attractions"].append(_to_attr(pick))
                 notes.append("D%s 增加「%s」" % (d.get("index"), pick.get("name")))
+
+    # ④ 换某一餐（「晚上想吃火锅」）
+    if meal:
+        want = {"早餐": "breakfast", "午餐": "lunch", "晚餐": "dinner"}.get(meal_slot or "晚餐", "dinner")
+        targets = days if day_no is None else [d for d in days if d.get("index") == day_no]
+        used = _used_names(plan)
+        for d in targets:
+            cur = next((m for m in (d.get("meals") or []) if m.get("type") == want), None)
+            if not cur:
+                continue
+            try:
+                items = search_places(city, str(meal).strip(), limit=8).get("items") or []
+            except Exception:  # noqa: BLE001
+                items = []
+            pick = next((p for p in items
+                         if p.get("name") and p.get("name") not in used and _is_food(p)), None)
+            if not pick:
+                notes.append("「%s」没搜到合适的餐厅" % meal)
+                continue
+            cur["name"] = pick.get("name") or cur.get("name")
+            cur["poi_id"] = pick.get("id") or ""
+            cur["address"] = pick.get("address") or ""
+            cur["lng"], cur["lat"] = pick.get("lng"), pick.get("lat")
+            cur["photos"] = (pick.get("photos") or [])[:3]
+            cur["rating"] = pick.get("rating")
+            if pick.get("cost"):
+                cur["cost"] = int(pick["cost"])
+            notes.append("D%s %s 换成「%s」" % (d.get("index"), meal_slot or "晚餐", cur["name"]))
+            break
 
     if not notes:
         raise ToolError("这次修改没有可执行的动作：请检查 day / indoor_slot / remove / add 是否填对")

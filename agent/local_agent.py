@@ -71,7 +71,7 @@ def _chat(messages, tools):
         "tools": tools,
         "tool_choice": "auto",
         "temperature": 0.3,
-        "max_tokens": 2500,
+        "max_tokens": 6144,
     }).encode("utf-8")
     req = urllib.request.Request(
         config.LLM_BASE_URL.rstrip("/") + "/chat/completions", data=body,

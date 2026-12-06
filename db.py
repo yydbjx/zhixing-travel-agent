@@ -354,6 +354,18 @@ def get_trip(trip_id, user_id):
     }
 
 
+def update_trip_title(trip_id, user_id, title):
+    """只改标题：历史行程里重命名，不动行程内容。"""
+    with _LOCK:
+        conn = _connect()
+        cur = conn.execute(
+            "UPDATE trips SET title = ?, updated_at = ? WHERE id = ? AND user_id = ?",
+            (title, now(), trip_id, user_id),
+        )
+        conn.commit()
+        return cur.rowcount > 0
+
+
 def update_trip_plan(trip_id, user_id, plan):
     dest, days_count, start_date = _plan_meta(plan)
     with _LOCK:
