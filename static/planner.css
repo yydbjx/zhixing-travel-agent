@@ -374,7 +374,7 @@ html[data-theme="dark"] .map-legend { background: rgba(18, 27, 45, .92); }
 .leaflet-control-zoom a { border-radius: 6px !important; }
 /* 预订路线的悬浮说明 */
 /* ---------- 整趟行程：右下角开关 + 里程汇总卡 ---------- */
-.trip-ctl { position: absolute; bottom: 20px; z-index: 430; display: flex; align-items: center; gap: 8px; }
+.trip-ctl { position: absolute; bottom: 46px; z-index: 430; display: flex; align-items: center; gap: 8px; }
 .trip-btn {
   width: 44px; height: 44px; border-radius: 999px; border: 1px solid var(--line);
   background: var(--panel); color: var(--text-2); display: grid; place-items: center;
@@ -682,7 +682,7 @@ html[data-theme="dark"] .cmp-col:hover .cmp-use { color: #201509; }
 .day-more, .ws-more, .ph-icon { transition: color .14s ease, background .14s ease, border-color .14s ease; }
 
 @media (max-width: 900px) {
-  .trip-ctl { right: 14px !important; bottom: 104px; }
+  .trip-ctl { right: 14px !important; bottom: 126px; }
   .trip-card { right: 14px !important; bottom: 210px; }
   .panel-tab { display: none; }
   /* 窄屏靠标签页切面板：面板铺满，桌面的收起状态一律失效；
